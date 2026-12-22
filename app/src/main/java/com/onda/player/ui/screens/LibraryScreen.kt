@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.PlayArrow
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.outlined.Folder
 import androidx.compose.material.icons.outlined.LibraryMusic
 import androidx.compose.material.icons.outlined.PlaylistPlay
 import androidx.compose.material.icons.outlined.Science
+import androidx.compose.material.icons.outlined.SwapVert
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
@@ -45,6 +47,9 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithContent
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.onda.player.data.AlbumGroup
@@ -65,10 +70,17 @@ import com.onda.player.ui.theme.OndaMonoSmall
 import com.onda.player.ui.theme.OndaSpacing
 
 private enum class LibraryFilter(val label: String) {
+    SONGS("Canciones"),
     ALBUMS("Álbumes"),
     PLAYLISTS("Playlists"),
     FOLDERS("Carpetas"),
     FLAC("Solo FLAC"),
+}
+
+private enum class SongSort(val label: String) {
+    RECENT("Recientes"),
+    TITLE("A–Z"),
+    DURATION("Duración"),
 }
 
 @Composable
@@ -86,12 +98,18 @@ fun LibraryScreen(
 ) {
     val cs = MaterialTheme.colorScheme
     val onda = LocalOndaColors.current
-    var activeFilter by remember { mutableStateOf(LibraryFilter.ALBUMS) }
+    var activeFilter by remember { mutableStateOf(LibraryFilter.SONGS) }
+    var songSort by remember { mutableStateOf(SongSort.RECENT) }
 
-    val filteredTracks = remember(state.tracks, activeFilter) {
-        when (activeFilter) {
+    val filteredTracks = remember(state.tracks, activeFilter, songSort) {
+        val base = when (activeFilter) {
             LibraryFilter.FLAC -> state.tracks.filter { it.isLossless }
             else -> state.tracks
+        }
+        when (songSort) {
+            SongSort.RECENT -> base
+            SongSort.TITLE -> base.sortedBy { it.title.lowercase() }
+            SongSort.DURATION -> base.sortedByDescending { it.durationMs }
         }
     }
 
@@ -112,11 +130,14 @@ fun LibraryScreen(
             top = OndaSpacing.Lg,
             bottom = 24.dp,
         ),
-        verticalArrangement = Arrangement.spacedBy(OndaSpacing.Section),
+        verticalArrangement = Arrangement.Top,
     ) {
         // Heading & Storage Summary matching biblioteca_y_playlists.html
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(OndaSpacing.Xs)) {
+            Column(
+                modifier = Modifier.padding(bottom = OndaSpacing.Section),
+                verticalArrangement = Arrangement.spacedBy(OndaSpacing.Xs),
+            ) {
                 Text(
                     text = "Biblioteca y playlists",
                     style = MaterialTheme.typography.displaySmall,
@@ -151,7 +172,10 @@ fun LibraryScreen(
 
         // Filter Chips
         item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(OndaSpacing.Sm)) {
+            LazyRow(
+                modifier = Modifier.padding(bottom = OndaSpacing.Section),
+                horizontalArrangement = Arrangement.spacedBy(OndaSpacing.Sm),
+            ) {
                 LibraryFilter.entries.forEach { filter ->
                     item {
                         OndaFilterChip(
@@ -167,7 +191,9 @@ fun LibraryScreen(
         // Primary Playback Actions
         item {
             Row(
-                modifier = Modifier.fillMaxWidth(),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = OndaSpacing.Section),
                 horizontalArrangement = Arrangement.spacedBy(OndaSpacing.Md),
             ) {
                 Button(
@@ -216,77 +242,82 @@ fun LibraryScreen(
             }
         }
 
-        // Featured Lossless Playlist Card (matches HTML)
-        item {
-            val featured = state.featuredTracks
-            val totalDur = featured.sumOf { it.durationMs }
-            val totalSize = featured.sumOf { it.sizeBytes }
-            val title = if (state.losslessCount > 0) "Sesión Lossless" else "Selección destacada"
+        // Featured Lossless Playlist Card (hidden on Canciones tab for direct full list)
+        if (activeFilter != LibraryFilter.SONGS) {
+            item {
+                val featured = state.featuredTracks
+                val totalDur = featured.sumOf { it.durationMs }
+                val totalSize = featured.sumOf { it.sizeBytes }
+                val title = if (state.losslessCount > 0) "Sesión Lossless" else "Selección destacada"
 
-            Column(verticalArrangement = Arrangement.spacedBy(OndaSpacing.Md)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
+                Column(
+                    modifier = Modifier.padding(bottom = OndaSpacing.Section),
+                    verticalArrangement = Arrangement.spacedBy(OndaSpacing.Md),
                 ) {
-                    Text(
-                        text = "Playlist destacada",
-                        style = MaterialTheme.typography.headlineMedium,
-                        color = cs.onSurface,
-                    )
-                    Text(
-                        text = "Ver ${state.playlists.size} listas",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = cs.primary,
-                        modifier = Modifier.clickable { activeFilter = LibraryFilter.PLAYLISTS },
-                    )
-                }
-
-                Surface(
-                    shape = RoundedCornerShape(4.dp),
-                    color = onda.cardSurface,
-                    border = BorderStroke(1.dp, onda.border),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Column(
-                        modifier = Modifier.padding(OndaSpacing.Lg),
-                        verticalArrangement = Arrangement.spacedBy(OndaSpacing.Md),
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
-                                text = title,
-                                style = MaterialTheme.typography.titleMedium,
-                                color = cs.onSurface,
-                            )
-                            Text(
-                                text = "${featured.size} pistas · ${formatDurationWords(totalDur)} · ${formatSize(totalSize)}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = cs.onSurfaceVariant,
-                            )
-                        }
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                        Text(
+                            text = "Playlist destacada",
+                            style = MaterialTheme.typography.headlineMedium,
+                            color = cs.onSurface,
+                        )
+                        Text(
+                            text = "Ver ${state.playlists.size} listas",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.primary,
+                            modifier = Modifier.clickable { activeFilter = LibraryFilter.PLAYLISTS },
+                        )
+                    }
+
+                    Surface(
+                        shape = RoundedCornerShape(4.dp),
+                        color = onda.cardSurface,
+                        border = BorderStroke(1.dp, onda.border),
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(OndaSpacing.Lg),
+                            verticalArrangement = Arrangement.spacedBy(OndaSpacing.Md),
                         ) {
-                            val badge = buildString {
-                                append(if (state.losslessCount > 0) "FLAC / Lossless" else "MP3 Local")
-                                if (state.lyricsCount > 0) append(" · Con letras")
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = title,
+                                    style = MaterialTheme.typography.titleMedium,
+                                    color = cs.onSurface,
+                                )
+                                Text(
+                                    text = "${featured.size} pistas · ${formatDurationWords(totalDur)} · ${formatSize(totalSize)}",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = cs.onSurfaceVariant,
+                                )
                             }
-                            Text(
-                                text = badge,
-                                style = OndaMonoSmall,
-                                color = if (state.losslessCount > 0) onda.hifiAccent else cs.onSurfaceVariant,
-                            )
-                            Button(
-                                onClick = { onPlayTracks(featured, 0, false) },
-                                shape = RoundedCornerShape(4.dp),
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
-                                modifier = Modifier.height(36.dp),
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
                             ) {
-                                Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
-                                Spacer(modifier = Modifier.width(4.dp))
-                                Text("Escuchar", style = MaterialTheme.typography.labelSmall)
+                                val badge = buildString {
+                                    append(if (state.losslessCount > 0) "FLAC / Lossless" else "MP3 Local")
+                                    if (state.lyricsCount > 0) append(" · Con letras")
+                                }
+                                Text(
+                                    text = badge,
+                                    style = OndaMonoSmall,
+                                    color = if (state.losslessCount > 0) onda.hifiAccent else cs.onSurfaceVariant,
+                                )
+                                Button(
+                                    onClick = { onPlayTracks(featured, 0, false) },
+                                    shape = RoundedCornerShape(4.dp),
+                                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 0.dp),
+                                    modifier = Modifier.height(36.dp),
+                                ) {
+                                    Icon(Icons.Filled.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(modifier = Modifier.width(4.dp))
+                                    Text("Escuchar", style = MaterialTheme.typography.labelSmall)
+                                }
                             }
                         }
                     }
@@ -296,9 +327,16 @@ fun LibraryScreen(
 
         // Dynamic section based on filter chip
         when (activeFilter) {
+            LibraryFilter.SONGS -> {
+                // Handled directly by the full songs list below
+            }
+
             LibraryFilter.ALBUMS, LibraryFilter.FLAC -> {
                 item {
-                    Column(verticalArrangement = Arrangement.spacedBy(OndaSpacing.Md)) {
+                    Column(
+                        modifier = Modifier.padding(bottom = OndaSpacing.Section),
+                        verticalArrangement = Arrangement.spacedBy(OndaSpacing.Md),
+                    ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
@@ -358,64 +396,70 @@ fun LibraryScreen(
 
             LibraryFilter.PLAYLISTS -> {
                 item {
-                    PlaylistsSection(
-                        playlists = state.playlists,
-                        favoritesCount = state.favorites.size,
-                        onCreatePlaylist = onCreatePlaylistClick,
-                        onOpenFavorites = {
-                            onOpenDetail(
-                                DetailDestination(
-                                    type = DetailType.MOOD,
-                                    id = "favorites",
-                                    title = "Tus favoritas",
-                                    subtitle = "${state.favorites.size} pistas guardadas",
+                    Box(modifier = Modifier.padding(bottom = OndaSpacing.Section)) {
+                        PlaylistsSection(
+                            playlists = state.playlists,
+                            favoritesCount = state.favorites.size,
+                            onCreatePlaylist = onCreatePlaylistClick,
+                            onOpenFavorites = {
+                                onOpenDetail(
+                                    DetailDestination(
+                                        type = DetailType.MOOD,
+                                        id = "favorites",
+                                        title = "Tus favoritas",
+                                        subtitle = "${state.favorites.size} pistas guardadas",
+                                    )
                                 )
-                            )
-                        },
-                        onOpenPlaylist = { pl ->
-                            onOpenDetail(
-                                DetailDestination(
-                                    type = DetailType.PLAYLIST,
-                                    id = pl.id,
-                                    title = pl.name,
-                                    subtitle = "${pl.trackIds.size} pistas",
+                            },
+                            onOpenPlaylist = { pl ->
+                                onOpenDetail(
+                                    DetailDestination(
+                                        type = DetailType.PLAYLIST,
+                                        id = pl.id,
+                                        title = pl.name,
+                                        subtitle = "${pl.trackIds.size} pistas",
+                                    )
                                 )
-                            )
-                        },
-                    )
+                            },
+                        )
+                    }
                 }
             }
 
             LibraryFilter.FOLDERS -> {
                 item {
-                    FoldersSection(
-                        folders = state.folders,
-                        onAddFolderClick = onAddFolderClick,
-                        onOpenFolder = { folder ->
-                            onOpenDetail(
-                                DetailDestination(
-                                    type = DetailType.FOLDER,
-                                    id = folder.path,
-                                    title = folder.displayName,
-                                    subtitle = "${folder.tracks.size} pistas · ${formatSize(folder.totalSizeBytes)}",
+                    Box(modifier = Modifier.padding(bottom = OndaSpacing.Section)) {
+                        FoldersSection(
+                            folders = state.folders,
+                            onAddFolderClick = onAddFolderClick,
+                            onOpenFolder = { folder ->
+                                onOpenDetail(
+                                    DetailDestination(
+                                        type = DetailType.FOLDER,
+                                        id = folder.path,
+                                        title = folder.displayName,
+                                        subtitle = "${folder.tracks.size} pistas · ${formatSize(folder.totalSizeBytes)}",
+                                    )
                                 )
-                            )
-                        },
-                    )
+                            },
+                        )
+                    }
                 }
             }
         }
 
-        // Recent Local Tracks List
+        // Songs header (full list on Canciones tab, recent list on others)
         item {
-            Column(verticalArrangement = Arrangement.spacedBy(OndaSpacing.Md)) {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(bottom = OndaSpacing.Md),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Column {
                     Text(
-                        text = "Añadido recientemente",
+                        text = if (activeFilter == LibraryFilter.SONGS) "Canciones" else "Añadido recientemente",
                         style = MaterialTheme.typography.headlineMedium,
                         color = cs.onSurface,
                     )
@@ -426,27 +470,77 @@ fun LibraryScreen(
                     )
                 }
 
+                // Sort cycle chip (Recientes -> A–Z -> Duración)
                 Surface(
+                    onClick = {
+                        val entries = SongSort.entries
+                        songSort = entries[(songSort.ordinal + 1) % entries.size]
+                    },
                     shape = RoundedCornerShape(4.dp),
                     color = onda.cardSurface,
                     border = BorderStroke(1.dp, onda.border),
-                    modifier = Modifier.fillMaxWidth(),
                 ) {
-                    Column {
-                        val shown = filteredTracks.take(40)
-                        shown.forEachIndexed { idx, track ->
-                            OndaTrackRow(
-                                track = track,
-                                isCurrent = state.currentTrack?.id == track.id,
-                                onClick = { onPlayTracks(filteredTracks, idx, false) },
-                                onMoreClick = { onTrackOptions(track) },
-                            )
-                            if (idx < shown.lastIndex) {
-                                HorizontalDivider(thickness = 1.dp, color = onda.border)
-                            }
-                        }
+                    Row(
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.SwapVert,
+                            contentDescription = "Cambiar orden",
+                            tint = cs.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = songSort.label,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = cs.onSurface,
+                        )
                     }
                 }
+            }
+        }
+
+        // Full virtualized songs rows with crisp 1dp hairline borders matching user screenshot
+        itemsIndexed(
+            items = filteredTracks,
+            key = { _, track -> track.id },
+        ) { idx, track ->
+            val isFirst = idx == 0
+            val isLast = idx == filteredTracks.lastIndex
+            val borderColor = onda.border
+            val shape = RoundedCornerShape(
+                topStart = if (isFirst) 4.dp else 0.dp,
+                topEnd = if (isFirst) 4.dp else 0.dp,
+                bottomStart = if (isLast) 4.dp else 0.dp,
+                bottomEnd = if (isLast) 4.dp else 0.dp,
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(shape)
+                    .background(onda.cardSurface)
+                    .drawWithContent {
+                        drawContent()
+                        val stroke = 1.dp.toPx()
+                        val half = stroke / 2f
+                        // Left & right frame lines
+                        drawLine(borderColor, Offset(half, 0f), Offset(half, size.height), stroke)
+                        drawLine(borderColor, Offset(size.width - half, 0f), Offset(size.width - half, size.height), stroke)
+                        // Top line only on first row
+                        if (isFirst) {
+                            drawLine(borderColor, Offset(0f, half), Offset(size.width, half), stroke)
+                        }
+                        // Bottom hairline on every row
+                        drawLine(borderColor, Offset(0f, size.height - half), Offset(size.width, size.height - half), stroke)
+                    },
+            ) {
+                OndaTrackRow(
+                    track = track,
+                    isCurrent = state.currentTrack?.id == track.id,
+                    onClick = { onPlayTracks(filteredTracks, idx, false) },
+                    onMoreClick = { onTrackOptions(track) },
+                )
             }
         }
     }
