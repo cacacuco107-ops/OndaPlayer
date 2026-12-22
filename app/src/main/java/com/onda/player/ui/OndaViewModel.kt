@@ -1,0 +1,673 @@
+package com.onda.player.ui
+
+import android.app.Application
+import android.content.ComponentName
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.Player
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
+import com.google.common.util.concurrent.ListenableFuture
+import com.google.common.util.concurrent.MoreExecutors
+import com.onda.player.data.AlbumGroup
+import com.onda.player.data.DetailDestination
+import com.onda.player.data.EqPreset
+import com.onda.player.data.EqState
+import com.onda.player.data.FolderGroup
+import com.onda.player.data.GenreGroup
+import com.onda.player.data.LyricLine
+import com.onda.player.data.MoodCategory
+import com.onda.player.data.MusicRepository
+import com.onda.player.data.Playlist
+import com.onda.player.data.PreferencesStore
+import com.onda.player.data.RepeatMode
+import com.onda.player.data.SampleGenerator
+import com.onda.player.data.Track
+import com.onda.player.playback.EqualizerBridge
+import com.onda.player.playback.PlaybackService
+import com.onda.player.ui.theme.ThemeMode
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+
+enum class OndaTab(val label: String) {
+    LIBRARY("Biblioteca"),
+    SEARCH("Buscar"),
+    EQUALIZER("Ecualizador"),
+}
+
+data class OndaUiState(
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val selectedTab: OndaTab = OndaTab.LIBRARY,
+    val detailDestination: DetailDestination? = null,
+    val hasStoragePermission: Boolean = false,
+    val isScanning: Boolean = false,
+    val tracks: List<Track> = emptyList(),
+    val playlists: List<Playlist> = emptyList(),
+    val favorites: Set<String> = emptySet(),
+    val customFolderCount: Int = 0,
+    val queue: List<Track> = emptyList(),
+    val currentIndex: Int = -1,
+    val isPlaying: Boolean = false,
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+    val shuffleEnabled: Boolean = false,
+    val repeatMode: RepeatMode = RepeatMode.OFF,
+    val currentLyrics: List<LyricLine> = emptyList(),
+    val showNowPlaying: Boolean = false,
+    val nowPlayingInitialTab: Int = 0, // 0=Player, 1=Lyrics, 2=Queue
+    val searchQuery: String = "",
+    val eqState: EqState = EqState(),
+    val statusMessage: String? = null,
+) {
+    val currentTrack: Track? get() = queue.getOrNull(currentIndex)
+    val totalSizeBytes: Long get() = tracks.sumOf { it.sizeBytes }
+    val losslessCount: Int get() = tracks.count { it.isLossless }
+    val lyricsCount: Int get() = tracks.count { it.hasLyrics }
+
+    val albums: List<AlbumGroup>
+        get() = tracks
+            .groupBy { "${it.album.lowercase()}::${it.artist.lowercase()}" }
+            .map { (key, list) ->
+                AlbumGroup(
+                    key = key,
+                    name = list.first().album,
+                    artist = list.first().artist,
+                    tracks = list,
+                    representativeTrack = list.first(),
+                )
+            }
+            .sortedBy { it.name.lowercase() }
+
+    val folders: List<FolderGroup>
+        get() = tracks
+            .groupBy { it.folderPath }
+            .map { (path, list) ->
+                FolderGroup(
+                    path = path,
+                    displayName = path.substringAfterLast('/').ifBlank { path },
+                    tracks = list,
+                )
+            }
+            .sortedBy { it.path.lowercase() }
+
+    val genres: List<GenreGroup>
+        get() = tracks
+            .groupBy { it.genre }
+            .map { (name, list) -> GenreGroup(name, list) }
+            .sortedByDescending { it.tracks.size }
+
+    val featuredTracks: List<Track>
+        get() = tracks.filter { it.isLossless }.ifEmpty { tracks.take(18) }
+}
+
+class OndaViewModel(application: Application) : AndroidViewModel(application) {
+    private val context = application.applicationContext
+    private val prefs = PreferencesStore(context)
+    private val repository = MusicRepository(context)
+
+    private val _uiState = MutableStateFlow(
+        OndaUiState(
+            themeMode = prefs.loadThemeMode(),
+            playlists = prefs.loadPlaylists(),
+            favorites = prefs.loadFavorites(),
+            customFolderCount = prefs.loadCustomFolders().size,
+        )
+    )
+    val uiState: StateFlow<OndaUiState> = _uiState.asStateFlow()
+
+    private var customFolders: MutableSet<String> = prefs.loadCustomFolders().toMutableSet()
+    private var linkedLyrics: MutableMap<String, String> = prefs.loadLinkedLyrics().toMutableMap()
+    private var demoTracksLoaded: Boolean = false
+
+    private var controllerFuture: ListenableFuture<MediaController>? = null
+    private var mediaController: MediaController? = null
+
+    init {
+        EqualizerBridge.initFromPrefs(
+            enabled = prefs.loadEqEnabled(),
+            preset = prefs.loadEqPreset(),
+            savedLevelsMb = prefs.loadEqCustomLevels(),
+            bassStrength = prefs.loadBassBoost(),
+            virtStrength = prefs.loadVirtualizer(),
+        )
+
+        viewModelScope.launch {
+            EqualizerBridge.state.collect { eq ->
+                _uiState.update { it.copy(eqState = eq) }
+            }
+        }
+
+        connectMediaController()
+        startProgressTicker()
+    }
+
+    private fun connectMediaController() {
+        val token = SessionToken(context, ComponentName(context, PlaybackService::class.java))
+        controllerFuture = MediaController.Builder(context, token).buildAsync()
+        controllerFuture?.addListener({
+            try {
+                val controller = controllerFuture?.get() ?: return@addListener
+                mediaController = controller
+                controller.addListener(playerListener)
+                syncFromPlayer(controller)
+            } catch (_: Exception) {
+            }
+        }, MoreExecutors.directExecutor())
+    }
+
+    private val playerListener = object : Player.Listener {
+        override fun onIsPlayingChanged(isPlaying: Boolean) {
+            _uiState.update { it.copy(isPlaying = isPlaying) }
+        }
+
+        override fun onMediaItemTransition(mediaItem: MediaItem?, reason: Int) {
+            val controller = mediaController ?: return
+            syncFromPlayer(controller)
+        }
+
+        override fun onPlaybackStateChanged(playbackState: Int) {
+            val controller = mediaController ?: return
+            syncFromPlayer(controller)
+        }
+
+        override fun onShuffleModeEnabledChanged(shuffleModeEnabled: Boolean) {
+            _uiState.update { it.copy(shuffleEnabled = shuffleModeEnabled) }
+        }
+
+        override fun onRepeatModeChanged(repeatMode: Int) {
+            val mode = when (repeatMode) {
+                Player.REPEAT_MODE_ALL -> RepeatMode.ALL
+                Player.REPEAT_MODE_ONE -> RepeatMode.ONE
+                else -> RepeatMode.OFF
+            }
+            _uiState.update { it.copy(repeatMode = mode) }
+        }
+    }
+
+    private fun syncFromPlayer(controller: MediaController) {
+        val idx = controller.currentMediaItemIndex
+        val prevTrackId = _uiState.value.currentTrack?.id
+        val newDur = controller.duration.takeIf { it > 0 }
+            ?: _uiState.value.queue.getOrNull(idx)?.durationMs ?: 0L
+
+        _uiState.update {
+            it.copy(
+                currentIndex = if (idx in it.queue.indices) idx else it.currentIndex,
+                isPlaying = controller.isPlaying,
+                positionMs = controller.currentPosition.coerceAtLeast(0L),
+                durationMs = newDur,
+                shuffleEnabled = controller.shuffleModeEnabled,
+                repeatMode = when (controller.repeatMode) {
+                    Player.REPEAT_MODE_ALL -> RepeatMode.ALL
+                    Player.REPEAT_MODE_ONE -> RepeatMode.ONE
+                    else -> RepeatMode.OFF
+                },
+            )
+        }
+
+        val currentTrack = _uiState.value.currentTrack
+        if (currentTrack != null && currentTrack.id != prevTrackId) {
+            loadLyricsFor(currentTrack)
+            enrichAndPatchTrack(currentTrack)
+        }
+    }
+
+    private fun startProgressTicker() {
+        viewModelScope.launch {
+            while (true) {
+                val controller = mediaController
+                if (controller != null && controller.isPlaying) {
+                    val dur = controller.duration.takeIf { it > 0 } ?: _uiState.value.durationMs
+                    _uiState.update {
+                        it.copy(
+                            positionMs = controller.currentPosition.coerceAtLeast(0L),
+                            durationMs = dur,
+                        )
+                    }
+                }
+                delay(250L)
+            }
+        }
+    }
+
+    fun onPermissionUpdated(granted: Boolean) {
+        _uiState.update { it.copy(hasStoragePermission = granted) }
+        if (granted || customFolders.isNotEmpty()) {
+            rescanLibrary()
+        }
+    }
+
+    fun rescanLibrary() {
+        if (_uiState.value.isScanning) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isScanning = true) }
+            val scanned = repository.scanAll(customFolders, linkedLyrics)
+            val combined = if (scanned.isEmpty() && demoTracksLoaded) {
+                SampleGenerator.generate(context)
+            } else {
+                if (scanned.isNotEmpty()) demoTracksLoaded = false
+                scanned
+            }
+            _uiState.update {
+                it.copy(
+                    tracks = combined,
+                    isScanning = false,
+                    customFolderCount = customFolders.size,
+                    statusMessage = if (scanned.isNotEmpty()) {
+                        "${scanned.size} pistas encontradas"
+                    } else null,
+                )
+            }
+            // Progressively enrich audio specs (bit depth / sample rate) for top recent tracks
+            launch(Dispatchers.IO) {
+                val toEnrich = combined.take(24)
+                toEnrich.forEach { t ->
+                    val enriched = repository.enrichTrackSpecs(t)
+                    if (enriched != t) {
+                        _uiState.update { state ->
+                            state.copy(
+                                tracks = state.tracks.map { if (it.id == enriched.id) enriched else it },
+                                queue = state.queue.map { if (it.id == enriched.id) enriched else it },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fun loadDemoTracks() {
+        viewModelScope.launch(Dispatchers.IO) {
+            demoTracksLoaded = true
+            val demos = SampleGenerator.generate(context)
+            _uiState.update {
+                it.copy(
+                    tracks = (demos + it.tracks.filterNot { t -> t.isDemo }),
+                    statusMessage = "3 pistas de prueba WAV cargadas con letras .lrc",
+                )
+            }
+        }
+    }
+
+    fun addSafFolder(treeUri: Uri) {
+        try {
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+            context.contentResolver.takePersistableUriPermission(treeUri, flags)
+        } catch (_: Exception) {}
+        customFolders.add(treeUri.toString())
+        prefs.saveCustomFolders(customFolders)
+        _uiState.update { it.copy(customFolderCount = customFolders.size, statusMessage = "Carpeta vinculada, escaneando...") }
+        rescanLibrary()
+    }
+
+    fun importAndPlayUri(uri: Uri) {
+        viewModelScope.launch {
+            val name = uri.lastPathSegment?.substringAfterLast('/') ?: "Archivo de audio"
+            val ext = name.substringAfterLast('.', "mp3").uppercase()
+            val isLossless = ext in setOf("FLAC", "WAV", "ALAC", "AIFF")
+            val tempTrack = Track(
+                id = "ext_${uri.toString().hashCode()}",
+                uri = uri,
+                title = name.substringBeforeLast('.'),
+                artist = "Archivo externo",
+                album = "Reproducción directa",
+                format = ext,
+                isLossless = isLossless,
+            )
+            val enriched = repository.enrichTrackSpecs(tempTrack)
+            _uiState.update {
+                val updated = listOf(enriched) + it.tracks.filterNot { t -> t.id == enriched.id }
+                it.copy(tracks = updated)
+            }
+            playTracks(listOf(enriched), 0)
+        }
+    }
+
+    fun linkLyricsFile(trackId: String, lrcUri: Uri) {
+        try {
+            context.contentResolver.takePersistableUriPermission(
+                lrcUri,
+                Intent.FLAG_GRANT_READ_URI_PERMISSION,
+            )
+        } catch (_: Exception) {}
+        linkedLyrics[trackId] = lrcUri.toString()
+        prefs.saveLinkedLyrics(linkedLyrics)
+
+        _uiState.update { state ->
+            state.copy(
+                tracks = state.tracks.map { if (it.id == trackId) it.copy(lrcUri = lrcUri, hasLyrics = true) else it },
+                queue = state.queue.map { if (it.id == trackId) it.copy(lrcUri = lrcUri, hasLyrics = true) else it },
+                statusMessage = "Letra .lrc vinculada correctamente",
+            )
+        }
+        val current = _uiState.value.currentTrack
+        if (current != null && current.id == trackId) {
+            loadLyricsFor(current)
+        }
+    }
+
+    private fun loadLyricsFor(track: Track) {
+        viewModelScope.launch {
+            val lines = repository.loadLyrics(track)
+            _uiState.update { it.copy(currentLyrics = lines) }
+        }
+    }
+
+    private fun enrichAndPatchTrack(track: Track) {
+        viewModelScope.launch {
+            val enriched = repository.enrichTrackSpecs(track)
+            if (enriched != track) {
+                _uiState.update { state ->
+                    state.copy(
+                        tracks = state.tracks.map { if (it.id == enriched.id) enriched else it },
+                        queue = state.queue.map { if (it.id == enriched.id) enriched else it },
+                    )
+                }
+            }
+        }
+    }
+
+    suspend fun loadAlbumArt(track: Track): Bitmap? = repository.loadAlbumArt(track)
+
+    fun buildMoodCategories(): List<MoodCategory> =
+        repository.buildMoodCategories(_uiState.value.tracks, _uiState.value.favorites)
+
+    fun playTracks(tracks: List<Track>, startIndex: Int = 0, shuffle: Boolean = false) {
+        if (tracks.isEmpty()) return
+        val controller = mediaController ?: return
+        val ordered = if (shuffle) tracks.shuffled() else tracks
+        val safeIdx = if (shuffle) 0 else startIndex.coerceIn(0, ordered.lastIndex)
+
+        val mediaItems = ordered.map { it.toMediaItem() }
+        _uiState.update {
+            it.copy(
+                queue = ordered,
+                currentIndex = safeIdx,
+                durationMs = ordered[safeIdx].durationMs,
+                positionMs = 0L,
+                shuffleEnabled = shuffle,
+            )
+        }
+        controller.shuffleModeEnabled = false
+        controller.setMediaItems(mediaItems, safeIdx, 0L)
+        controller.prepare()
+        controller.play()
+        loadLyricsFor(ordered[safeIdx])
+        enrichAndPatchTrack(ordered[safeIdx])
+    }
+
+    fun playQueueIndex(index: Int) {
+        val controller = mediaController ?: return
+        if (index !in _uiState.value.queue.indices) return
+        controller.seekToDefaultPosition(index)
+        controller.play()
+        _uiState.update { it.copy(currentIndex = index, positionMs = 0L) }
+        loadLyricsFor(_uiState.value.queue[index])
+    }
+
+    fun playNext(track: Track) {
+        val controller = mediaController
+        val state = _uiState.value
+        if (state.queue.isEmpty() || controller == null) {
+            playTracks(listOf(track), 0)
+            return
+        }
+        val insertIdx = (state.currentIndex + 1).coerceIn(0, state.queue.size)
+        val newQueue = state.queue.toMutableList().apply { add(insertIdx, track) }
+        controller.addMediaItem(insertIdx, track.toMediaItem())
+        _uiState.update { it.copy(queue = newQueue, statusMessage = "Se reproducirá a continuación") }
+    }
+
+    fun addToQueue(track: Track) {
+        val controller = mediaController
+        val state = _uiState.value
+        if (state.queue.isEmpty() || controller == null) {
+            playTracks(listOf(track), 0)
+            return
+        }
+        val newQueue = state.queue + track
+        controller.addMediaItem(track.toMediaItem())
+        _uiState.update { it.copy(queue = newQueue, statusMessage = "Añadida a la cola") }
+    }
+
+    fun removeFromQueue(index: Int) {
+        val controller = mediaController ?: return
+        val q = _uiState.value.queue
+        if (index !in q.indices || q.size <= 1) return
+        controller.removeMediaItem(index)
+        val updated = q.toMutableList().apply { removeAt(index) }
+        val newIdx = controller.currentMediaItemIndex.coerceIn(0, updated.lastIndex)
+        _uiState.update { it.copy(queue = updated, currentIndex = newIdx) }
+    }
+
+    fun togglePlayPause() {
+        val controller = mediaController ?: return
+        if (controller.mediaItemCount == 0) {
+            val all = _uiState.value.tracks
+            if (all.isNotEmpty()) playTracks(all, 0)
+            return
+        }
+        if (controller.isPlaying) controller.pause() else controller.play()
+    }
+
+    fun seekTo(ms: Long) {
+        val controller = mediaController ?: return
+        val clamped = ms.coerceAtLeast(0L)
+        controller.seekTo(clamped)
+        _uiState.update { it.copy(positionMs = clamped) }
+    }
+
+    fun skipNext() {
+        val controller = mediaController ?: return
+        if (controller.hasNextMediaItem()) {
+            controller.seekToNextMediaItem()
+        } else if (_uiState.value.queue.isNotEmpty()) {
+            controller.seekToDefaultPosition(0)
+        }
+        controller.play()
+    }
+
+    fun skipPrevious() {
+        val controller = mediaController ?: return
+        if (controller.currentPosition > 3500L) {
+            controller.seekTo(0L)
+        } else if (controller.hasPreviousMediaItem()) {
+            controller.seekToPreviousMediaItem()
+        } else {
+            controller.seekTo(0L)
+        }
+    }
+
+    fun toggleShuffle() {
+        val controller = mediaController ?: return
+        val next = !controller.shuffleModeEnabled
+        controller.shuffleModeEnabled = next
+        _uiState.update { it.copy(shuffleEnabled = next) }
+    }
+
+    fun cycleRepeatMode() {
+        val controller = mediaController ?: return
+        val next = when (_uiState.value.repeatMode) {
+            RepeatMode.OFF -> RepeatMode.ALL
+            RepeatMode.ALL -> RepeatMode.ONE
+            RepeatMode.ONE -> RepeatMode.OFF
+        }
+        controller.repeatMode = when (next) {
+            RepeatMode.OFF -> Player.REPEAT_MODE_OFF
+            RepeatMode.ALL -> Player.REPEAT_MODE_ALL
+            RepeatMode.ONE -> Player.REPEAT_MODE_ONE
+        }
+        _uiState.update { it.copy(repeatMode = next) }
+    }
+
+    fun toggleFavorite(trackId: String) {
+        val next = _uiState.value.favorites.toMutableSet()
+        val added = if (trackId in next) {
+            next.remove(trackId)
+            false
+        } else {
+            next.add(trackId)
+            true
+        }
+        prefs.saveFavorites(next)
+        _uiState.update {
+            it.copy(
+                favorites = next,
+                statusMessage = if (added) "Guardada en favoritas" else "Quitada de favoritas",
+            )
+        }
+    }
+
+    fun createPlaylist(name: String, initialTrackId: String? = null) {
+        val clean = name.trim()
+        if (clean.isEmpty()) return
+        val newPlaylist = Playlist(
+            id = "pl_${System.currentTimeMillis()}",
+            name = clean,
+            trackIds = if (initialTrackId != null) listOf(initialTrackId) else emptyList(),
+        )
+        val updated = listOf(newPlaylist) + _uiState.value.playlists
+        prefs.savePlaylists(updated)
+        _uiState.update { it.copy(playlists = updated, statusMessage = "Playlist \"$clean\" creada") }
+    }
+
+    fun deletePlaylist(playlistId: String) {
+        val updated = _uiState.value.playlists.filterNot { it.id == playlistId }
+        prefs.savePlaylists(updated)
+        _uiState.update {
+            it.copy(
+                playlists = updated,
+                detailDestination = if (it.detailDestination?.id == playlistId) null else it.detailDestination,
+                statusMessage = "Playlist eliminada",
+            )
+        }
+    }
+
+    fun addTrackToPlaylist(playlistId: String, trackId: String) {
+        val updated = _uiState.value.playlists.map { pl ->
+            if (pl.id == playlistId && trackId !in pl.trackIds) {
+                pl.copy(trackIds = pl.trackIds + trackId)
+            } else pl
+        }
+        prefs.savePlaylists(updated)
+        val plName = updated.firstOrNull { it.id == playlistId }?.name ?: "playlist"
+        _uiState.update { it.copy(playlists = updated, statusMessage = "Añadida a \"$plName\"") }
+    }
+
+    fun removeTrackFromPlaylist(playlistId: String, trackId: String) {
+        val updated = _uiState.value.playlists.map { pl ->
+            if (pl.id == playlistId) pl.copy(trackIds = pl.trackIds - trackId) else pl
+        }
+        prefs.savePlaylists(updated)
+        _uiState.update { it.copy(playlists = updated) }
+    }
+
+    fun setSelectedTab(tab: OndaTab) {
+        _uiState.update { it.copy(selectedTab = tab, detailDestination = null) }
+    }
+
+    fun openDetail(destination: DetailDestination) {
+        _uiState.update { it.copy(detailDestination = destination) }
+    }
+
+    fun closeDetail() {
+        _uiState.update { it.copy(detailDestination = null) }
+    }
+
+    fun openNowPlaying(initialTab: Int = 0) {
+        if (_uiState.value.currentTrack == null) return
+        _uiState.update { it.copy(showNowPlaying = true, nowPlayingInitialTab = initialTab) }
+    }
+
+    fun closeNowPlaying() {
+        _uiState.update { it.copy(showNowPlaying = false) }
+    }
+
+    fun setSearchQuery(query: String) {
+        _uiState.update { it.copy(searchQuery = query) }
+    }
+
+    fun setThemeMode(mode: ThemeMode) {
+        prefs.saveThemeMode(mode)
+        _uiState.update { it.copy(themeMode = mode) }
+    }
+
+    fun cycleThemeMode() {
+        val next = when (_uiState.value.themeMode) {
+            ThemeMode.SYSTEM -> ThemeMode.LIGHT
+            ThemeMode.LIGHT -> ThemeMode.DARK
+            ThemeMode.DARK -> ThemeMode.SYSTEM
+        }
+        setThemeMode(next)
+        _uiState.update { it.copy(statusMessage = "Tema: ${next.label}") }
+    }
+
+    fun setEqEnabled(enabled: Boolean) {
+        EqualizerBridge.setEnabled(enabled)
+        persistEq()
+    }
+
+    fun applyEqPreset(preset: EqPreset) {
+        EqualizerBridge.applyPreset(preset)
+        persistEq()
+    }
+
+    fun setEqBand(index: Int, levelMb: Int) {
+        EqualizerBridge.setBandLevel(index, levelMb)
+        persistEq()
+    }
+
+    fun setBassBoost(strength: Int) {
+        EqualizerBridge.setBassBoost(strength)
+        persistEq()
+    }
+
+    fun setVirtualizer(strength: Int) {
+        EqualizerBridge.setVirtualizer(strength)
+        persistEq()
+    }
+
+    private fun persistEq() {
+        val eq = EqualizerBridge.state.value
+        prefs.saveEq(
+            enabled = eq.enabled,
+            preset = eq.preset,
+            levelsMb = eq.bands.map { it.levelMb },
+            bassBoost = eq.bassBoostStrength,
+            virtualizer = eq.virtualizerStrength,
+        )
+    }
+
+    fun clearStatusMessage() {
+        _uiState.update { it.copy(statusMessage = null) }
+    }
+
+    private fun Track.toMediaItem(): MediaItem {
+        val meta = MediaMetadata.Builder()
+            .setTitle(title)
+            .setArtist(artist)
+            .setAlbumTitle(album)
+            .build()
+        return MediaItem.Builder()
+            .setMediaId(id)
+            .setUri(uri)
+            .setMediaMetadata(meta)
+            .build()
+    }
+
+    override fun onCleared() {
+        mediaController?.removeListener(playerListener)
+        controllerFuture?.let { MediaController.releaseFuture(it) }
+        super.onCleared()
+    }
+}
