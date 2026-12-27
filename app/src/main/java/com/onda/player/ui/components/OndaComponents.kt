@@ -36,6 +36,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.BrightnessAuto
 import androidx.compose.material.icons.outlined.DarkMode
+import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Equalizer
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.material.icons.outlined.Info
@@ -44,6 +45,7 @@ import androidx.compose.material.icons.outlined.LightMode
 import androidx.compose.material.icons.outlined.Lyrics
 import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.QueueMusic
+import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.Sync
@@ -593,6 +595,8 @@ fun TrackOptionsSheet(
     onToggleFavorite: () -> Unit,
     onLinkLyrics: () -> Unit,
     onShowDetails: () -> Unit,
+    onRemoveFromPlaylist: (() -> Unit)? = null,
+    onDeleteTrack: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val onda = LocalOndaColors.current
@@ -635,6 +639,11 @@ fun TrackOptionsSheet(
             SheetActionRow(Icons.Outlined.PlaylistAdd, "Añadir a una playlist") {
                 onAddToPlaylist(); onDismiss()
             }
+            if (onRemoveFromPlaylist != null) {
+                SheetActionRow(Icons.Outlined.RemoveCircleOutline, "Quitar de esta playlist") {
+                    onRemoveFromPlaylist(); onDismiss()
+                }
+            }
             SheetActionRow(
                 icon = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
                 label = if (isFavorite) "Quitar de favoritas" else "Guardar en favoritas",
@@ -648,6 +657,15 @@ fun TrackOptionsSheet(
             SheetActionRow(Icons.Outlined.Info, "Especificaciones de audio") {
                 onShowDetails(); onDismiss()
             }
+            HorizontalDivider(color = onda.border, modifier = Modifier.padding(vertical = 4.dp))
+            SheetActionRow(
+                icon = Icons.Outlined.DeleteOutline,
+                label = "Eliminar canción",
+                tint = cs.error,
+                labelColor = cs.error,
+            ) {
+                onDeleteTrack(); onDismiss()
+            }
         }
     }
 }
@@ -657,6 +675,7 @@ private fun SheetActionRow(
     icon: ImageVector,
     label: String,
     tint: Color? = null,
+    labelColor: Color? = null,
     onClick: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
@@ -677,9 +696,46 @@ private fun SheetActionRow(
         Text(
             text = label,
             style = MaterialTheme.typography.bodyMedium,
-            color = cs.onSurface,
+            color = labelColor ?: cs.onSurface,
         )
     }
+}
+
+@Composable
+fun ConfirmDeleteTrackDialog(
+    track: Track,
+    onDismiss: () -> Unit,
+    onConfirm: () -> Unit,
+) {
+    val cs = MaterialTheme.colorScheme
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Eliminar canción", style = MaterialTheme.typography.headlineMedium) },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text(
+                    text = "¿Eliminar \"${track.title}\" de tu dispositivo?",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = cs.onSurface,
+                )
+                Text(
+                    text = "Esta acción borrará el archivo de forma permanente y no se puede deshacer.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = cs.onSurfaceVariant,
+                )
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onConfirm) {
+                Text("Eliminar", color = cs.error)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancelar")
+            }
+        },
+    )
 }
 
 @Composable

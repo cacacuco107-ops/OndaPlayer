@@ -1,15 +1,18 @@
 package com.onda.player
 
 import android.Manifest
+import android.app.Activity
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Bundle
+import android.provider.MediaStore
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
@@ -38,6 +41,7 @@ import com.onda.player.data.Track
 import com.onda.player.ui.OndaTab
 import com.onda.player.ui.OndaViewModel
 import com.onda.player.ui.components.AddToPlaylistDialog
+import com.onda.player.ui.components.ConfirmDeleteTrackDialog
 import com.onda.player.ui.components.CreatePlaylistDialog
 import com.onda.player.ui.components.OndaBottomDock
 import com.onda.player.ui.components.OndaTopBar
@@ -97,6 +101,39 @@ private fun OndaApp(viewModel: OndaViewModel) {
     var specsDialogTrack by remember { mutableStateOf<Track?>(null) }
     var showCreatePlaylist by remember { mutableStateOf(false) }
     var pendingLrcTrackId by remember { mutableStateOf<String?>(null) }
+    var confirmDeleteTrack by remember { mutableStateOf<Track?>(null) }
+    var pendingDeleteTrack by remember { mutableStateOf<Track?>(null) }
+
+    val deleteSenderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.StartIntentSenderForResult(),
+    ) { result ->
+        val track = pendingDeleteTrack
+        pendingDeleteTrack = null
+        if (result.resultCode == Activity.RESULT_OK && track != null) {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                viewModel.onTrackDeleted(track.id)
+            } else {
+                // On Android 10 (RecoverableSecurityException), retry deletion after permission is granted
+                when (val retry = viewModel.requestDeleteTrack(track)) {
+                    is OndaViewModel.DeleteOutcome.Failed -> viewModel.showMessage(retry.message)
+                    else -> Unit
+                }
+            }
+        }
+    }
+
+    val executeDelete: (Track) -> Unit = { track ->
+        when (val outcome = viewModel.requestDeleteTrack(track)) {
+            is OndaViewModel.DeleteOutcome.Deleted -> Unit
+            is OndaViewModel.DeleteOutcome.NeedsSystemConfirmation -> {
+                pendingDeleteTrack = track
+                deleteSenderLauncher.launch(
+                    IntentSenderRequest.Builder(outcome.intentSender).build()
+                )
+            }
+            is OndaViewModel.DeleteOutcome.Failed -> viewModel.showMessage(outcome.message)
+        }
+    }
 
     val permissionLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestMultiplePermissions(),
@@ -313,6 +350,9 @@ private fun OndaApp(viewModel: OndaViewModel) {
 
             // Option Sheet & Dialogs
             optionsTrack?.let { track ->
+                val currentPlaylistId = state.detailDestination
+                    ?.takeIf { it.type == DetailType.PLAYLIST }
+                    ?.id
                 TrackOptionsSheet(
                     track = track,
                     isFavorite = track.id in state.favorites,
@@ -326,6 +366,30 @@ private fun OndaApp(viewModel: OndaViewModel) {
                         lrcPickerLauncher.launch(arrayOf("*/*"))
                     },
                     onShowDetails = { specsDialogTrack = track },
+                    onRemoveFromPlaylist = currentPlaylistId?.let { plId ->
+                        { viewModel.removeTrackFromPlaylist(plId, track.id) }
+                    },
+                    onDeleteTrack = {
+                        val isMediaStoreR = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R &&
+                            (track.uri.authority == MediaStore.AUTHORITY ||
+                                track.uri.toString().startsWith("content://media/"))
+                        if (isMediaStoreR) {
+                            executeDelete(track)
+                        } else {
+                            confirmDeleteTrack = track
+                        }
+                    },
+                )
+            }
+
+            confirmDeleteTrack?.let { track ->
+                ConfirmDeleteTrackDialog(
+                    track = track,
+                    onDismiss = { confirmDeleteTrack = null },
+                    onConfirm = {
+                        confirmDeleteTrack = null
+                        executeDelete(track)
+                    },
                 )
             }
 

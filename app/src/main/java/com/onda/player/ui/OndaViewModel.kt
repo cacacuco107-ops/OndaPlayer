@@ -1,10 +1,17 @@
 package com.onda.player.ui
 
 import android.app.Application
+import android.app.RecoverableSecurityException
 import android.content.ComponentName
 import android.content.Intent
+import android.content.IntentSender
 import android.graphics.Bitmap
 import android.net.Uri
+import android.os.Build
+import android.provider.DocumentsContract
+import android.provider.MediaStore
+import androidx.documentfile.provider.DocumentFile
+import java.io.File
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.media3.common.MediaItem
@@ -301,9 +308,16 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
 
     fun addSafFolder(treeUri: Uri) {
         try {
-            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION
+            val flags = Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION
             context.contentResolver.takePersistableUriPermission(treeUri, flags)
-        } catch (_: Exception) {}
+        } catch (_: Exception) {
+            try {
+                context.contentResolver.takePersistableUriPermission(
+                    treeUri,
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION,
+                )
+            } catch (_: Exception) {}
+        }
         customFolders.add(treeUri.toString())
         prefs.saveCustomFolders(customFolders)
         _uiState.update { it.copy(customFolderCount = customFolders.size, statusMessage = "Carpeta vinculada, escaneando...") }
@@ -569,7 +583,155 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
             if (pl.id == playlistId) pl.copy(trackIds = pl.trackIds - trackId) else pl
         }
         prefs.savePlaylists(updated)
-        _uiState.update { it.copy(playlists = updated) }
+        _uiState.update { it.copy(playlists = updated, statusMessage = "Quitada de la playlist") }
+    }
+
+    sealed class DeleteOutcome {
+        data object Deleted : DeleteOutcome()
+        data class NeedsSystemConfirmation(val intentSender: IntentSender) : DeleteOutcome()
+        data class Failed(val message: String) : DeleteOutcome()
+    }
+
+    fun requestDeleteTrack(track: Track): DeleteOutcome {
+        val uri = track.uri
+        val cr = context.contentResolver
+
+        // Local demo files or direct file:// URIs
+        if (track.isDemo || uri.scheme == "file") {
+            return try {
+                val path = uri.path
+                val deleted = if (!path.isNullOrBlank()) {
+                    val f = File(path)
+                    val ok = !f.exists() || f.delete()
+                    if (track.isDemo) {
+                        val lrc = File(f.parentFile, "${f.nameWithoutExtension}.lrc")
+                        if (lrc.exists()) lrc.delete()
+                    }
+                    ok
+                } else false
+                if (deleted) {
+                    onTrackDeleted(track.id)
+                    DeleteOutcome.Deleted
+                } else {
+                    DeleteOutcome.Failed("No se pudo eliminar el archivo")
+                }
+            } catch (_: Exception) {
+                DeleteOutcome.Failed("Error al eliminar el archivo")
+            }
+        }
+
+        // MediaStore content://media/... tracks
+        if (uri.authority == MediaStore.AUTHORITY || uri.toString().startsWith("content://media/")) {
+            return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+                try {
+                    val pi = MediaStore.createDeleteRequest(cr, listOf(uri))
+                    DeleteOutcome.NeedsSystemConfirmation(pi.intentSender)
+                } catch (_: Exception) {
+                    DeleteOutcome.Failed("No se pudo solicitar permiso para eliminar esta pista")
+                }
+            } else {
+                try {
+                    val rows = cr.delete(uri, null, null)
+                    if (rows > 0) {
+                        onTrackDeleted(track.id)
+                        DeleteOutcome.Deleted
+                    } else {
+                        DeleteOutcome.Failed("No se pudo eliminar la canción")
+                    }
+                } catch (e: SecurityException) {
+                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && e is RecoverableSecurityException) {
+                        DeleteOutcome.NeedsSystemConfirmation(e.userAction.actionIntent.intentSender)
+                    } else {
+                        DeleteOutcome.Failed("Sin permiso para eliminar este archivo")
+                    }
+                } catch (_: Exception) {
+                    DeleteOutcome.Failed("Error al eliminar el archivo")
+                }
+            }
+        }
+
+        // SAF document URI
+        return try {
+            val ok = DocumentsContract.deleteDocument(cr, uri) ||
+                (DocumentFile.fromSingleUri(context, uri)?.delete() == true)
+            if (ok) {
+                onTrackDeleted(track.id)
+                DeleteOutcome.Deleted
+            } else {
+                DeleteOutcome.Failed("La carpeta no permite eliminar archivos; vuelve a agregarla con permisos de escritura")
+            }
+        } catch (_: Exception) {
+            DeleteOutcome.Failed("No se pudo eliminar este archivo externo")
+        }
+    }
+
+    fun onTrackDeleted(trackId: String) {
+        val state = _uiState.value
+        val controller = mediaController
+
+        // Clean playback queue safely
+        val qIdx = state.queue.indexOfFirst { it.id == trackId }
+        val newQueue = state.queue.filterNot { it.id == trackId }
+        var newCurrentIdx = state.currentIndex
+        var newPlaying = state.isPlaying
+        var newPos = state.positionMs
+        var newDur = state.durationMs
+        var newShowNowPlaying = state.showNowPlaying
+        var newLyrics = state.currentLyrics
+
+        if (qIdx >= 0 && controller != null) {
+            if (newQueue.isEmpty()) {
+                controller.stop()
+                controller.clearMediaItems()
+                newCurrentIdx = -1
+                newPlaying = false
+                newPos = 0L
+                newDur = 0L
+                newShowNowPlaying = false
+                newLyrics = emptyList()
+            } else {
+                controller.removeMediaItem(qIdx)
+                newCurrentIdx = controller.currentMediaItemIndex.coerceIn(0, newQueue.lastIndex)
+                newDur = newQueue.getOrNull(newCurrentIdx)?.durationMs ?: 0L
+                if (qIdx == state.currentIndex) {
+                    newPos = 0L
+                    newQueue.getOrNull(newCurrentIdx)?.let { loadLyricsFor(it) }
+                }
+            }
+        }
+
+        // Remove from favorites, playlists, linked lyrics
+        val nextFavs = state.favorites - trackId
+        prefs.saveFavorites(nextFavs)
+
+        val nextPlaylists = state.playlists.map { pl ->
+            if (trackId in pl.trackIds) pl.copy(trackIds = pl.trackIds - trackId) else pl
+        }
+        prefs.savePlaylists(nextPlaylists)
+
+        if (linkedLyrics.remove(trackId) != null) {
+            prefs.saveLinkedLyrics(linkedLyrics)
+        }
+
+        _uiState.update {
+            it.copy(
+                tracks = it.tracks.filterNot { t -> t.id == trackId },
+                queue = newQueue,
+                currentIndex = newCurrentIdx,
+                isPlaying = newPlaying,
+                positionMs = newPos,
+                durationMs = newDur,
+                showNowPlaying = newShowNowPlaying,
+                currentLyrics = newLyrics,
+                favorites = nextFavs,
+                playlists = nextPlaylists,
+                statusMessage = "Canción eliminada",
+            )
+        }
+    }
+
+    fun showMessage(message: String) {
+        _uiState.update { it.copy(statusMessage = message) }
     }
 
     fun setSelectedTab(tab: OndaTab) {
