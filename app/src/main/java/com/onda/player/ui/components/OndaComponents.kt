@@ -33,8 +33,10 @@ import androidx.compose.material.icons.filled.MoreVert
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.Settings
 import androidx.compose.material.icons.filled.Tune
 import androidx.compose.material.icons.outlined.BrightnessAuto
+import androidx.compose.material.icons.outlined.CloudUpload
 import androidx.compose.material.icons.outlined.DarkMode
 import androidx.compose.material.icons.outlined.DeleteOutline
 import androidx.compose.material.icons.outlined.Equalizer
@@ -47,9 +49,11 @@ import androidx.compose.material.icons.outlined.PlaylistAdd
 import androidx.compose.material.icons.outlined.QueueMusic
 import androidx.compose.material.icons.outlined.RemoveCircleOutline
 import androidx.compose.material.icons.outlined.Search
+import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.SkipNext
 import androidx.compose.material.icons.outlined.Sync
 import androidx.compose.material.icons.outlined.Tune
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -91,6 +95,7 @@ import com.onda.player.ui.OndaTab
 import com.onda.player.ui.PlaybackProgress
 import kotlinx.coroutines.flow.StateFlow
 import com.onda.player.ui.theme.LocalOndaColors
+import com.onda.player.ui.theme.LocalOndaStrings
 import com.onda.player.ui.theme.OndaMonoMedium
 import com.onda.player.ui.theme.OndaMonoSmall
 import com.onda.player.ui.theme.OndaSpacing
@@ -359,11 +364,35 @@ fun OndaTrackRow(
         modifier = modifier
             .fillMaxWidth()
             .clickable(onClick = onClick)
-            .background(if (isCurrent) cs.primary.copy(alpha = 0.06f) else Color.Transparent)
-            .padding(start = OndaSpacing.Md, end = 4.dp, top = 8.dp, bottom = 8.dp),
+            .background(if (isCurrent) cs.primary.copy(alpha = 0.08f) else Color.Transparent)
+            .padding(end = 4.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween,
     ) {
+        if (isCurrent) {
+            Box(
+                modifier = Modifier
+                    .width(3.dp)
+                    .height(34.dp)
+                    .background(cs.primary, RoundedCornerShape(topEnd = 2.dp, bottomEnd = 2.dp)),
+            )
+            Spacer(modifier = Modifier.width(9.dp))
+        } else {
+            Spacer(modifier = Modifier.width(OndaSpacing.Md))
+        }
+
+        if (track.isVideo) {
+            Icon(
+                imageVector = Icons.Outlined.Videocam,
+                contentDescription = "MP4",
+                tint = cs.primary,
+                modifier = Modifier
+                    .size(18.dp)
+                    .padding(end = 2.dp),
+            )
+            Spacer(modifier = Modifier.width(6.dp))
+        }
+
         Column(modifier = Modifier.weight(1f)) {
             Text(
                 text = track.title,
@@ -391,7 +420,11 @@ fun OndaTrackRow(
             Text(
                 text = track.compactSpec,
                 style = OndaMonoSmall,
-                color = if (track.isLossless) onda.hifiAccent else cs.onSurfaceVariant,
+                color = when {
+                    track.isLossless -> onda.hifiAccent
+                    track.isVideo -> cs.primary
+                    else -> cs.onSurfaceVariant
+                },
             )
             IconButton(
                 onClick = onMoreClick,
@@ -533,16 +566,17 @@ fun OndaBottomDock(
             HorizontalDivider(thickness = 1.dp, color = onda.border)
         }
 
-        // 3-tab bottom navigation matching Onda HTML
+        // 4-tab bottom navigation with crisp pill indicator
+        val str = LocalOndaStrings.current
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .height(64.dp)
-                .padding(horizontal = OndaSpacing.Sm),
+                .height(66.dp)
+                .padding(horizontal = OndaSpacing.Xs),
             verticalAlignment = Alignment.CenterVertically,
         ) {
             BottomNavItem(
-                label = "Biblioteca",
+                label = str.tabLibrary,
                 selected = selectedTab == OndaTab.LIBRARY,
                 activeIcon = Icons.Filled.LibraryMusic,
                 inactiveIcon = Icons.Outlined.LibraryMusic,
@@ -550,7 +584,7 @@ fun OndaBottomDock(
                 modifier = Modifier.weight(1f),
             )
             BottomNavItem(
-                label = "Buscar",
+                label = str.tabSearch,
                 selected = selectedTab == OndaTab.SEARCH,
                 activeIcon = Icons.Filled.Search,
                 inactiveIcon = Icons.Outlined.Search,
@@ -558,11 +592,19 @@ fun OndaBottomDock(
                 modifier = Modifier.weight(1f),
             )
             BottomNavItem(
-                label = "Ecualizador",
+                label = str.tabEq,
                 selected = selectedTab == OndaTab.EQUALIZER,
                 activeIcon = Icons.Filled.Tune,
                 inactiveIcon = Icons.Outlined.Tune,
                 onClick = { onTabSelected(OndaTab.EQUALIZER) },
+                modifier = Modifier.weight(1f),
+            )
+            BottomNavItem(
+                label = str.tabSettings,
+                selected = selectedTab == OndaTab.SETTINGS,
+                activeIcon = Icons.Filled.Settings,
+                inactiveIcon = Icons.Outlined.Settings,
+                onClick = { onTabSelected(OndaTab.SETTINGS) },
                 modifier = Modifier.weight(1f),
             )
         }
@@ -582,19 +624,27 @@ private fun BottomNavItem(
     val tint = if (selected) cs.primary else cs.onSurfaceVariant
     Column(
         modifier = modifier
-            .height(56.dp)
-            .clip(RoundedCornerShape(4.dp))
+            .height(58.dp)
+            .clip(RoundedCornerShape(6.dp))
             .clickable(onClick = onClick),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(
-            imageVector = if (selected) activeIcon else inactiveIcon,
-            contentDescription = label,
-            tint = tint,
-            modifier = Modifier.size(22.dp),
-        )
-        Spacer(modifier = Modifier.height(3.dp))
+        Box(
+            modifier = Modifier
+                .clip(CircleShape)
+                .background(if (selected) cs.primary.copy(alpha = 0.14f) else Color.Transparent)
+                .padding(horizontal = 14.dp, vertical = 3.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Icon(
+                imageVector = if (selected) activeIcon else inactiveIcon,
+                contentDescription = label,
+                tint = tint,
+                modifier = Modifier.size(20.dp),
+            )
+        }
+        Spacer(modifier = Modifier.height(2.dp))
         Text(
             text = label,
             style = MaterialTheme.typography.labelSmall,
@@ -615,12 +665,14 @@ fun TrackOptionsSheet(
     onAddToPlaylist: () -> Unit,
     onToggleFavorite: () -> Unit,
     onLinkLyrics: () -> Unit,
+    onShareToCloud: () -> Unit,
     onShowDetails: () -> Unit,
     onRemoveFromPlaylist: (() -> Unit)? = null,
     onDeleteTrack: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val onda = LocalOndaColors.current
+    val str = LocalOndaStrings.current
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -646,42 +698,49 @@ fun TrackOptionsSheet(
                 Text(
                     text = "${track.artist} · ${track.compactSpec}",
                     style = OndaMonoSmall,
-                    color = if (track.isLossless) onda.hifiAccent else cs.onSurfaceVariant,
+                    color = when {
+                        track.isLossless -> onda.hifiAccent
+                        track.isVideo -> cs.primary
+                        else -> cs.onSurfaceVariant
+                    },
                 )
             }
             HorizontalDivider(color = onda.border, modifier = Modifier.padding(vertical = 4.dp))
 
-            SheetActionRow(Icons.Outlined.SkipNext, "Reproducir siguiente") {
+            SheetActionRow(Icons.Outlined.SkipNext, str.optPlayNext) {
                 onPlayNext(); onDismiss()
             }
-            SheetActionRow(Icons.Outlined.QueueMusic, "Añadir a la cola") {
+            SheetActionRow(Icons.Outlined.QueueMusic, str.optAddQueue) {
                 onAddToQueue(); onDismiss()
             }
-            SheetActionRow(Icons.Outlined.PlaylistAdd, "Añadir a una playlist") {
+            SheetActionRow(Icons.Outlined.PlaylistAdd, str.optAddPlaylist) {
                 onAddToPlaylist(); onDismiss()
             }
             if (onRemoveFromPlaylist != null) {
-                SheetActionRow(Icons.Outlined.RemoveCircleOutline, "Quitar de esta playlist") {
+                SheetActionRow(Icons.Outlined.RemoveCircleOutline, str.optRemoveFromPlaylist) {
                     onRemoveFromPlaylist(); onDismiss()
                 }
             }
             SheetActionRow(
                 icon = if (isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder,
-                label = if (isFavorite) "Quitar de favoritas" else "Guardar en favoritas",
+                label = if (isFavorite) str.optFavRemove else str.optFavAdd,
                 tint = if (isFavorite) onda.hifiAccent else cs.onSurface,
             ) {
                 onToggleFavorite(); onDismiss()
             }
-            SheetActionRow(Icons.Outlined.Lyrics, "Vincular letra sincronizada (.lrc)") {
+            SheetActionRow(Icons.Outlined.Lyrics, str.optLinkLrc) {
                 onLinkLyrics(); onDismiss()
             }
-            SheetActionRow(Icons.Outlined.Info, "Especificaciones de audio") {
+            SheetActionRow(Icons.Outlined.CloudUpload, str.optShareCloud, tint = cs.primary) {
+                onShareToCloud(); onDismiss()
+            }
+            SheetActionRow(Icons.Outlined.Info, str.optSpecs) {
                 onShowDetails(); onDismiss()
             }
             HorizontalDivider(color = onda.border, modifier = Modifier.padding(vertical = 4.dp))
             SheetActionRow(
                 icon = Icons.Outlined.DeleteOutline,
-                label = "Eliminar canción",
+                label = str.optDelete,
                 tint = cs.error,
                 labelColor = cs.error,
             ) {
@@ -729,18 +788,19 @@ fun ConfirmDeleteTrackDialog(
     onConfirm: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
+    val str = LocalOndaStrings.current
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Eliminar canción", style = MaterialTheme.typography.headlineMedium) },
+        title = { Text(str.deleteTitle, style = MaterialTheme.typography.headlineMedium) },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 Text(
-                    text = "¿Eliminar \"${track.title}\" de tu dispositivo?",
+                    text = str.deleteConfirm(track.title),
                     style = MaterialTheme.typography.bodyMedium,
                     color = cs.onSurface,
                 )
                 Text(
-                    text = "Esta acción borrará el archivo de forma permanente y no se puede deshacer.",
+                    text = str.deleteWarning,
                     style = MaterialTheme.typography.bodySmall,
                     color = cs.onSurfaceVariant,
                 )
@@ -748,12 +808,12 @@ fun ConfirmDeleteTrackDialog(
         },
         confirmButton = {
             TextButton(onClick = onConfirm) {
-                Text("Eliminar", color = cs.error)
+                Text(str.delete, color = cs.error)
             }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) {
-                Text("Cancelar")
+                Text(str.cancel)
             }
         },
     )

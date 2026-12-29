@@ -65,22 +65,24 @@ import com.onda.player.ui.components.OndaArtwork
 import com.onda.player.ui.components.OndaFilterChip
 import com.onda.player.ui.components.OndaTrackRow
 import com.onda.player.ui.theme.LocalOndaColors
+import com.onda.player.ui.theme.LocalOndaStrings
 import com.onda.player.ui.theme.OndaMonoMedium
 import com.onda.player.ui.theme.OndaMonoSmall
 import com.onda.player.ui.theme.OndaSpacing
 
-private enum class LibraryFilter(val label: String) {
-    SONGS("Canciones"),
-    ALBUMS("Álbumes"),
-    PLAYLISTS("Playlists"),
-    FOLDERS("Carpetas"),
-    FLAC("Solo FLAC"),
+private enum class LibraryFilter {
+    SONGS,
+    VIDEOS,
+    ALBUMS,
+    PLAYLISTS,
+    FOLDERS,
+    FLAC,
 }
 
-private enum class SongSort(val label: String) {
-    RECENT("Recientes"),
-    TITLE("A–Z"),
-    DURATION("Duración"),
+private enum class SongSort {
+    RECENT,
+    TITLE,
+    DURATION,
 }
 
 @Composable
@@ -99,12 +101,15 @@ fun LibraryScreen(
 ) {
     val cs = MaterialTheme.colorScheme
     val onda = LocalOndaColors.current
+    val str = LocalOndaStrings.current
     var activeFilter by remember { mutableStateOf(LibraryFilter.SONGS) }
     var songSort by remember { mutableStateOf(SongSort.RECENT) }
 
     val filteredTracks = remember(state.tracks, activeFilter, songSort) {
         val base = when (activeFilter) {
+            LibraryFilter.VIDEOS -> state.tracks.filter { it.isVideo }
             LibraryFilter.FLAC -> state.tracks.filter { it.isLossless }
+            LibraryFilter.SONGS -> state.tracks
             else -> state.tracks
         }
         when (songSort) {
@@ -133,21 +138,21 @@ fun LibraryScreen(
         ),
         verticalArrangement = Arrangement.Top,
     ) {
-        // Heading & Storage Summary matching biblioteca_y_playlists.html
+        // Heading & Storage Summary
         item {
             Column(
                 modifier = Modifier.padding(bottom = OndaSpacing.Section),
                 verticalArrangement = Arrangement.spacedBy(OndaSpacing.Xs),
             ) {
                 Text(
-                    text = "Biblioteca y playlists",
+                    text = str.libraryTitle,
                     style = MaterialTheme.typography.displaySmall,
                     color = cs.onSurface,
                 )
                 val summary = if (state.tracks.isEmpty()) {
-                    "Sin pistas locales · 100% sin conexión ni cuenta"
+                    str.libraryEmptySummary
                 } else {
-                    "${state.tracks.size} pistas locales · ${formatSize(state.totalSizeBytes)} · FLAC / MP3"
+                    str.librarySummary(state.tracks.size, formatSize(state.totalSizeBytes))
                 }
                 Text(
                     text = summary,
@@ -178,9 +183,17 @@ fun LibraryScreen(
                 horizontalArrangement = Arrangement.spacedBy(OndaSpacing.Sm),
             ) {
                 LibraryFilter.entries.forEach { filter ->
+                    val label = when (filter) {
+                        LibraryFilter.SONGS -> str.filterSongs
+                        LibraryFilter.VIDEOS -> str.filterVideos
+                        LibraryFilter.ALBUMS -> str.filterAlbums
+                        LibraryFilter.PLAYLISTS -> str.filterPlaylists
+                        LibraryFilter.FOLDERS -> str.filterFolders
+                        LibraryFilter.FLAC -> str.filterFlac
+                    }
                     item {
                         OndaFilterChip(
-                            label = filter.label,
+                            label = label,
                             selected = activeFilter == filter,
                             onClick = { activeFilter = filter },
                         )
@@ -215,7 +228,7 @@ fun LibraryScreen(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Reproducir", style = MaterialTheme.typography.labelLarge)
+                    Text(str.play, style = MaterialTheme.typography.labelLarge)
                 }
 
                 OutlinedButton(
@@ -238,13 +251,13 @@ fun LibraryScreen(
                         modifier = Modifier.size(18.dp),
                     )
                     Spacer(modifier = Modifier.width(6.dp))
-                    Text("Aleatorio", style = MaterialTheme.typography.labelLarge)
+                    Text(str.shuffle, style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
 
-        // Featured Lossless Playlist Card (hidden on Canciones tab for direct full list)
-        if (activeFilter != LibraryFilter.SONGS) {
+        // Featured Lossless Playlist Card (hidden on Canciones / Videos tabs)
+        if (activeFilter != LibraryFilter.SONGS && activeFilter != LibraryFilter.VIDEOS) {
             item {
                 val featured = state.featuredTracks
                 val totalDur = featured.sumOf { it.durationMs }
@@ -328,8 +341,8 @@ fun LibraryScreen(
 
         // Dynamic section based on filter chip
         when (activeFilter) {
-            LibraryFilter.SONGS -> {
-                // Handled directly by the full songs list below
+            LibraryFilter.SONGS, LibraryFilter.VIDEOS -> {
+                // Handled directly by the full list below
             }
 
             LibraryFilter.ALBUMS, LibraryFilter.FLAC -> {
@@ -450,7 +463,7 @@ fun LibraryScreen(
             }
         }
 
-        // Songs header (full list on Canciones tab, recent list on others)
+        // Songs/Videos header
         item {
             Row(
                 modifier = Modifier
@@ -461,18 +474,27 @@ fun LibraryScreen(
             ) {
                 Column {
                     Text(
-                        text = if (activeFilter == LibraryFilter.SONGS) "Canciones" else "Añadido recientemente",
+                        text = when (activeFilter) {
+                            LibraryFilter.SONGS -> str.songsHeader
+                            LibraryFilter.VIDEOS -> str.videosHeader
+                            else -> str.recentAdded
+                        },
                         style = MaterialTheme.typography.headlineMedium,
                         color = cs.onSurface,
                     )
                     Text(
-                        text = "${filteredTracks.size} pistas",
+                        text = str.tracksCount(filteredTracks.size),
                         style = OndaMonoSmall,
                         color = cs.onSurfaceVariant,
                     )
                 }
 
-                // Sort cycle chip (Recientes -> A–Z -> Duración)
+                // Sort cycle chip (Recent -> A–Z -> Duration)
+                val sortLabel = when (songSort) {
+                    SongSort.RECENT -> str.sortRecent
+                    SongSort.TITLE -> str.sortTitle
+                    SongSort.DURATION -> str.sortDuration
+                }
                 Surface(
                     onClick = {
                         val entries = SongSort.entries
@@ -489,16 +511,34 @@ fun LibraryScreen(
                     ) {
                         Icon(
                             imageVector = Icons.Outlined.SwapVert,
-                            contentDescription = "Cambiar orden",
+                            contentDescription = null,
                             tint = cs.primary,
                             modifier = Modifier.size(16.dp),
                         )
                         Text(
-                            text = songSort.label,
+                            text = sortLabel,
                             style = MaterialTheme.typography.labelSmall,
                             color = cs.onSurface,
                         )
                     }
+                }
+            }
+        }
+
+        if (filteredTracks.isEmpty() && activeFilter == LibraryFilter.VIDEOS) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(4.dp),
+                    color = onda.cardSurface,
+                    border = BorderStroke(1.dp, onda.border),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Text(
+                        text = str.noVideosFound,
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = cs.onSurfaceVariant,
+                        modifier = Modifier.padding(OndaSpacing.Lg),
+                    )
                 }
             }
         }

@@ -22,6 +22,7 @@ val LocalOndaColors = staticCompositionLocalOf { LightOndaSemanticColors }
 @Composable
 fun OndaTheme(
     themeMode: ThemeMode = ThemeMode.SYSTEM,
+    language: AppLanguage = AppLanguage.ES,
     content: @Composable () -> Unit,
 ) {
     val darkTheme = when (themeMode) {
@@ -32,6 +33,7 @@ fun OndaTheme(
 
     val colorScheme = if (darkTheme) OndaDarkColorScheme else OndaLightColorScheme
     val semanticColors = if (darkTheme) DarkOndaSemanticColors else LightOndaSemanticColors
+    val strings = stringsFor(language)
 
     val view = LocalView.current
     if (!view.isInEditMode) {
@@ -47,7 +49,10 @@ fun OndaTheme(
         }
     }
 
-    CompositionLocalProvider(LocalOndaColors provides semanticColors) {
+    CompositionLocalProvider(
+        LocalOndaColors provides semanticColors,
+        LocalOndaStrings provides strings,
+    ) {
         MaterialTheme(
             colorScheme = colorScheme,
             typography = OndaTypography,

@@ -57,6 +57,9 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.material.icons.outlined.CloudUpload
+import androidx.compose.material.icons.outlined.Image
+import androidx.compose.material.icons.outlined.Videocam
 import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -64,6 +67,10 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.media3.common.Player
+import androidx.media3.ui.AspectRatioFrameLayout
+import androidx.media3.ui.PlayerView
 import com.onda.player.data.LrcParser
 import com.onda.player.data.RepeatMode
 import com.onda.player.data.Track
@@ -73,6 +80,7 @@ import com.onda.player.ui.PlaybackProgress
 import com.onda.player.ui.components.OndaArtwork
 import com.onda.player.ui.components.OndaFilterChip
 import com.onda.player.ui.theme.LocalOndaColors
+import com.onda.player.ui.theme.LocalOndaStrings
 import com.onda.player.ui.theme.OndaMonoMedium
 import com.onda.player.ui.theme.OndaMonoSmall
 import com.onda.player.ui.theme.OndaSpacing
@@ -82,6 +90,7 @@ import kotlinx.coroutines.flow.StateFlow
 fun NowPlayingScreen(
     state: OndaUiState,
     progressFlow: StateFlow<PlaybackProgress>,
+    player: Player?,
     initialTab: Int,
     loadArt: suspend (Track) -> Bitmap?,
     getCachedArt: ((Track) -> Bitmap?)? = null,
@@ -96,18 +105,21 @@ fun NowPlayingScreen(
     onOpenEq: () -> Unit,
     onAddToPlaylist: (Track) -> Unit,
     onLinkLyrics: (Track) -> Unit,
+    onShareToCloud: (Track) -> Unit,
     onShowSpecs: (Track) -> Unit,
     onPlayQueueIndex: (Int) -> Unit,
     onRemoveFromQueue: (Int) -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val onda = LocalOndaColors.current
+    val str = LocalOndaStrings.current
     val track = state.currentTrack ?: return
     val progress by progressFlow.collectAsState()
     val positionMs = progress.positionMs
     val durationMs = progress.durationMs
     val isFav = track.id in state.favorites
     var activeTab by remember(initialTab) { mutableIntStateOf(initialTab) }
+    var showVideo by remember(track.id) { mutableStateOf(track.isVideo) }
 
     var isSeeking by remember { mutableStateOf(false) }
     var seekFraction by remember { mutableFloatStateOf(0f) }
@@ -142,15 +154,15 @@ fun NowPlayingScreen(
             }
 
             Row(horizontalArrangement = Arrangement.spacedBy(OndaSpacing.Xs)) {
-                OndaFilterChip("Reproduciendo", activeTab == 0, { activeTab = 0 })
-                OndaFilterChip("Letras", activeTab == 1, { activeTab = 1 })
-                OndaFilterChip("Cola", activeTab == 2, { activeTab = 2 })
+                OndaFilterChip(str.npPlaying, activeTab == 0, { activeTab = 0 })
+                OndaFilterChip(str.npLyrics, activeTab == 1, { activeTab = 1 })
+                OndaFilterChip(str.npQueue, activeTab == 2, { activeTab = 2 })
             }
 
             IconButton(onClick = { onShowSpecs(track) }) {
                 Icon(
                     imageVector = Icons.Outlined.Info,
-                    contentDescription = "Detalles técnicos",
+                    contentDescription = str.optSpecs,
                     tint = cs.onSurfaceVariant,
                     modifier = Modifier.size(20.dp),
                 )
@@ -161,42 +173,101 @@ fun NowPlayingScreen(
 
         when (activeTab) {
             0 -> {
-                // Main Now Playing view
+                // Main Now Playing view (Artwork or live MP4 Video)
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
                         .padding(horizontal = OndaSpacing.PageMargin, vertical = OndaSpacing.Lg),
                     verticalArrangement = Arrangement.SpaceBetween,
                 ) {
-                    // Artwork + Audio spec badge
+                    // Artwork / MP4 Video + Audio spec badge
                     Column(
                         horizontalAlignment = Alignment.CenterHorizontally,
                         verticalArrangement = Arrangement.spacedBy(OndaSpacing.Md),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        OndaArtwork(
-                            track = track,
-                            loadArt = loadArt,
-                            getCachedArt = getCachedArt,
-                            cornerRadius = 4.dp,
-                            modifier = Modifier
-                                .fillMaxWidth(0.86f)
-                                .aspectRatio(1f),
-                        )
-
-                        Surface(
-                            shape = CircleShape,
-                            color = onda.cardSurface,
-                            border = BorderStroke(1.dp, onda.border),
-                        ) {
-                            Text(
-                                text = track.detailedSpec,
-                                style = OndaMonoSmall,
-                                color = if (track.isLossless) onda.hifiAccent else cs.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                        if (track.isVideo && showVideo && player != null) {
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = androidx.compose.ui.graphics.Color.Black,
+                                border = BorderStroke(1.dp, onda.border),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .aspectRatio(16f / 9f),
+                            ) {
+                                AndroidView(
+                                    factory = { ctx ->
+                                        PlayerView(ctx).apply {
+                                            useController = false
+                                            resizeMode = AspectRatioFrameLayout.RESIZE_MODE_FIT
+                                            this.player = player
+                                        }
+                                    },
+                                    update = { view ->
+                                        if (view.player !== player) view.player = player
+                                    },
+                                    modifier = Modifier.fillMaxSize(),
+                                )
+                            }
+                        } else {
+                            OndaArtwork(
+                                track = track,
+                                loadArt = loadArt,
+                                getCachedArt = getCachedArt,
+                                cornerRadius = 6.dp,
+                                modifier = Modifier
+                                    .fillMaxWidth(0.84f)
+                                    .aspectRatio(1f),
                             )
+                        }
+
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(OndaSpacing.Sm),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Surface(
+                                shape = CircleShape,
+                                color = onda.cardSurface,
+                                border = BorderStroke(1.dp, onda.border),
+                            ) {
+                                Text(
+                                    text = if (track.isVideo) "${str.npVideoBadge} · ${track.compactSpec}" else track.detailedSpec,
+                                    style = OndaMonoSmall,
+                                    color = when {
+                                        track.isLossless -> onda.hifiAccent
+                                        track.isVideo -> cs.primary
+                                        else -> cs.onSurfaceVariant
+                                    },
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
+                                )
+                            }
+                            if (track.isVideo) {
+                                Surface(
+                                    onClick = { showVideo = !showVideo },
+                                    shape = CircleShape,
+                                    color = cs.primary.copy(alpha = 0.12f),
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = if (showVideo) Icons.Outlined.Image else Icons.Outlined.Videocam,
+                                            contentDescription = null,
+                                            tint = cs.primary,
+                                            modifier = Modifier.size(14.dp),
+                                        )
+                                        Text(
+                                            text = if (showVideo) str.npShowArt else str.npShowVideo,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = cs.primary,
+                                        )
+                                    }
+                                }
+                            }
                         }
                     }
 
@@ -338,14 +409,17 @@ fun NowPlayingScreen(
                                 }
                             }
 
-                            Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Row(horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                                IconButton(onClick = { onShareToCloud(track) }) {
+                                    Icon(Icons.Outlined.CloudUpload, str.optShareCloud, tint = cs.primary)
+                                }
                                 IconButton(onClick = { onAddToPlaylist(track) }) {
-                                    Icon(Icons.Outlined.PlaylistAdd, "Añadir a playlist", tint = cs.onSurface)
+                                    Icon(Icons.Outlined.PlaylistAdd, str.optAddPlaylist, tint = cs.onSurface)
                                 }
                                 IconButton(onClick = { activeTab = 1 }) {
                                     Icon(
                                         Icons.Outlined.Lyrics,
-                                        "Ver letras",
+                                        str.npLyrics,
                                         tint = if (track.hasLyrics) cs.primary else cs.onSurfaceVariant,
                                     )
                                 }
@@ -383,13 +457,13 @@ fun NowPlayingScreen(
                         )
                         Spacer(modifier = Modifier.height(OndaSpacing.Md))
                         Text(
-                            text = "Sin letra sincronizada",
+                            text = str.npNoLyricsTitle,
                             style = MaterialTheme.typography.headlineMedium,
                             color = cs.onSurface,
                         )
                         Spacer(modifier = Modifier.height(OndaSpacing.Sm))
                         Text(
-                            text = "Coloca un archivo .lrc con el mismo nombre junto a la pista o vincúlalo manualmente desde tu dispositivo.",
+                            text = str.npNoLyricsBody,
                             style = MaterialTheme.typography.bodyMedium,
                             color = cs.onSurfaceVariant,
                         )
@@ -399,7 +473,7 @@ fun NowPlayingScreen(
                             shape = RoundedCornerShape(4.dp),
                             border = BorderStroke(1.dp, onda.border),
                         ) {
-                            Text("Vincular archivo .lrc", style = MaterialTheme.typography.labelLarge, color = cs.primary)
+                            Text(str.npLinkLrc, style = MaterialTheme.typography.labelLarge, color = cs.primary)
                         }
                     }
                 } else {

@@ -36,7 +36,7 @@ class MusicRepository(private val context: Context) {
     }
     private val noArtSet: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
 
-    private val audioExtensions = setOf("mp3", "flac", "wav", "m4a", "alac", "aac", "ogg", "opus", "wma", "aiff")
+    private val audioExtensions = setOf("mp3", "flac", "wav", "m4a", "alac", "aac", "ogg", "opus", "wma", "aiff", "mp4", "m4v")
 
     suspend fun scanAll(
         customFolderUris: Set<String>,
@@ -45,7 +45,7 @@ class MusicRepository(private val context: Context) {
         lrcDirCache.clear()
         val byKey = LinkedHashMap<String, Track>()
 
-        // 1. Scan MediaStore
+        // 1. Scan MediaStore audio
         try {
             scanMediaStore(linkedLyrics).forEach { track ->
                 byKey[track.filePath.ifBlank { track.uri.toString() }] = track
@@ -56,7 +56,18 @@ class MusicRepository(private val context: Context) {
             // Ignore unexpected MediaStore query failures
         }
 
-        // 2. Scan persisted SAF folders
+        // 2. Scan MediaStore MP4 videos
+        try {
+            scanMediaStoreVideos(linkedLyrics).forEach { track ->
+                val k = track.filePath.ifBlank { track.uri.toString() }
+                if (!byKey.containsKey(k)) {
+                    byKey[k] = track
+                }
+            }
+        } catch (_: SecurityException) {
+        } catch (_: Exception) {}
+
+        // 3. Scan persisted SAF folders
         customFolderUris.forEach { rawUri ->
             try {
                 val treeUri = Uri.parse(rawUri)
@@ -72,6 +83,98 @@ class MusicRepository(private val context: Context) {
         }
 
         byKey.values.sortedByDescending { it.dateAddedSec }
+    }
+
+    private fun scanMediaStoreVideos(linkedLyrics: Map<String, String>): List<Track> {
+        val videos = mutableListOf<Track>()
+        val projection = mutableListOf(
+            MediaStore.Video.Media._ID,
+            MediaStore.Video.Media.TITLE,
+            MediaStore.Video.Media.ARTIST,
+            MediaStore.Video.Media.ALBUM,
+            MediaStore.Video.Media.DURATION,
+            MediaStore.Video.Media.SIZE,
+            MediaStore.Video.Media.MIME_TYPE,
+            MediaStore.Video.Media.DATA,
+            MediaStore.Video.Media.DATE_ADDED,
+        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            projection.add(MediaStore.Video.Media.RELATIVE_PATH)
+        }
+
+        val selection = "${MediaStore.Video.Media.DURATION} >= 1500 AND (${MediaStore.Video.Media.MIME_TYPE} = ? OR ${MediaStore.Video.Media.DATA} LIKE ?)"
+        val selectionArgs = arrayOf("video/mp4", "%.mp4")
+        val sortOrder = "${MediaStore.Video.Media.DATE_ADDED} DESC"
+
+        context.contentResolver.query(
+            MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
+            projection.toTypedArray(),
+            selection,
+            selectionArgs,
+            sortOrder,
+        )?.use { cursor ->
+            val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
+            val titleIdx = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.TITLE)
+            val artistIdx = cursor.getColumnIndex(MediaStore.Video.Media.ARTIST)
+            val albumIdx = cursor.getColumnIndex(MediaStore.Video.Media.ALBUM)
+            val durIdx = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DURATION)
+            val sizeIdx = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.SIZE)
+            val mimeIdx = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.MIME_TYPE)
+            val dataIdx = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATA)
+            val addedIdx = cursor.getColumnIndexOrThrow(MediaStore.Video.Media.DATE_ADDED)
+            val relPathIdx = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                cursor.getColumnIndex(MediaStore.Video.Media.RELATIVE_PATH)
+            } else -1
+
+            while (cursor.moveToNext()) {
+                val id = cursor.getLong(idIdx)
+                val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
+                val dataPath = cursor.getString(dataIdx) ?: ""
+                val title = cursor.getString(titleIdx)?.takeIf { it.isNotBlank() }
+                    ?: File(dataPath).nameWithoutExtension.ifBlank { "Video MP4" }
+                val artist = if (artistIdx >= 0) {
+                    cursor.getString(artistIdx)?.takeIf { it.isNotBlank() && it != "<unknown>" } ?: "Video MP4"
+                } else "Video MP4"
+                val album = if (albumIdx >= 0) {
+                    cursor.getString(albumIdx)?.takeIf { it.isNotBlank() && it != "<unknown>" } ?: "Videos MP4"
+                } else "Videos MP4"
+                val duration = cursor.getLong(durIdx)
+                val size = cursor.getLong(sizeIdx)
+                val mime = cursor.getString(mimeIdx) ?: "video/mp4"
+                val added = cursor.getLong(addedIdx)
+                val relPath = if (relPathIdx >= 0) cursor.getString(relPathIdx) else null
+                val folderPath = normalizeFolderPath(relPath, dataPath)
+                val trackId = "mv_$id"
+                val manualLrc = linkedLyrics[trackId]?.let { Uri.parse(it) }
+                val sidecar = manualLrc ?: findSidecarLrc(dataPath)
+                val bitrate = if (duration > 0 && size > 0) ((size * 8L) / duration).toInt() else 0
+
+                videos.add(
+                    Track(
+                        id = trackId,
+                        uri = uri,
+                        title = title,
+                        artist = artist,
+                        album = album,
+                        durationMs = duration,
+                        sizeBytes = size,
+                        mimeType = mime,
+                        format = "MP4",
+                        bitrateKbps = bitrate,
+                        genre = "Videos MP4",
+                        folderPath = folderPath,
+                        filePath = dataPath,
+                        dateAddedSec = added,
+                        lrcUri = sidecar,
+                        hasLyrics = sidecar != null,
+                        isLossless = false,
+                        isHiRes = false,
+                        isVideo = true,
+                    )
+                )
+            }
+        }
+        return videos
     }
 
     private fun scanMediaStore(linkedLyrics: Map<String, String>): List<Track> {
@@ -273,6 +376,7 @@ class MusicRepository(private val context: Context) {
                         hasLyrics = sidecar != null,
                         isLossless = isLossless,
                         isHiRes = isLossless && (specs.bitDepth >= 24 || specs.sampleRateHz >= 88200),
+                        isVideo = format == "MP4",
                     )
                 )
             }
@@ -384,9 +488,18 @@ class MusicRepository(private val context: Context) {
             val mmr = MediaMetadataRetriever()
             try {
                 mmr.setDataSource(context, track.uri)
-                val bytes = mmr.embeddedPicture
-                if (bytes != null) {
-                    bmp = decodeSampledFromBytes(bytes, targetSizePx)
+                if (track.isVideo) {
+                    val frame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        mmr.getScaledFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC, targetSizePx, targetSizePx)
+                    } else {
+                        mmr.getFrameAtTime(1_000_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                    }
+                    bmp = frame
+                } else {
+                    val bytes = mmr.embeddedPicture
+                    if (bytes != null) {
+                        bmp = decodeSampledFromBytes(bytes, targetSizePx)
+                    }
                 }
             } catch (_: Exception) {
             } finally {
@@ -462,6 +575,7 @@ class MusicRepository(private val context: Context) {
         val ext = pathOrName.substringAfterLast('.', "").lowercase(Locale.ROOT)
         val m = mime.lowercase(Locale.ROOT)
         return when {
+            ext == "mp4" || ext == "m4v" || m == "video/mp4" -> "MP4"
             ext == "flac" || m.contains("flac") -> "FLAC"
             ext == "wav" || m.contains("wav") || m.contains("x-wav") -> "WAV"
             ext == "alac" || m.contains("alac") -> "ALAC"

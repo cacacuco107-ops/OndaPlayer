@@ -2,6 +2,7 @@ package com.onda.player.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.onda.player.ui.theme.AppLanguage
 import com.onda.player.ui.theme.ThemeMode
 import org.json.JSONArray
 import org.json.JSONObject
@@ -17,6 +18,21 @@ class PreferencesStore(context: Context) {
 
     fun saveThemeMode(mode: ThemeMode) {
         prefs.edit().putString("theme_mode", mode.name).apply()
+    }
+
+    fun loadLanguage(): AppLanguage {
+        val raw = prefs.getString("app_language", AppLanguage.ES.name)
+        return AppLanguage.entries.firstOrNull { it.name == raw } ?: AppLanguage.ES
+    }
+
+    fun saveLanguage(language: AppLanguage) {
+        prefs.edit().putString("app_language", language.name).apply()
+    }
+
+    fun loadLastBackupMs(): Long = prefs.getLong("last_backup_ms", 0L)
+
+    fun saveLastBackupMs(ms: Long) {
+        prefs.edit().putLong("last_backup_ms", ms).apply()
     }
 
     fun loadFavorites(): Set<String> {

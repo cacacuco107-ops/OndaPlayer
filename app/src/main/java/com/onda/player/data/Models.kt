@@ -26,9 +26,13 @@ data class Track(
     val isLossless: Boolean = false,
     val isHiRes: Boolean = false,
     val isDemo: Boolean = false,
+    val isVideo: Boolean = false,
 ) {
     val compactSpec: String
         get() {
+            if (isVideo) {
+                return if (bitrateKbps > 0) "$format · ${bitrateKbps}k" else "$format VID"
+            }
             val srKhz = when {
                 sampleRateHz >= 176400 -> (sampleRateHz / 1000).toString()
                 sampleRateHz >= 96000 -> (sampleRateHz / 1000).toString()

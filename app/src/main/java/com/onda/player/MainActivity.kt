@@ -16,7 +16,6 @@ import androidx.activity.result.IntentSenderRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.activity.viewModels
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.Crossfade
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
@@ -52,7 +51,11 @@ import com.onda.player.ui.screens.EqualizerScreen
 import com.onda.player.ui.screens.LibraryScreen
 import com.onda.player.ui.screens.NowPlayingScreen
 import com.onda.player.ui.screens.SearchScreen
+import com.onda.player.ui.screens.SettingsScreen
 import com.onda.player.ui.theme.OndaTheme
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
 
 class MainActivity : ComponentActivity() {
     private val viewModel: OndaViewModel by viewModels()
@@ -113,7 +116,6 @@ private fun OndaApp(viewModel: OndaViewModel) {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
                 viewModel.onTrackDeleted(track.id)
             } else {
-                // On Android 10 (RecoverableSecurityException), retry deletion after permission is granted
                 when (val retry = viewModel.requestDeleteTrack(track)) {
                     is OndaViewModel.DeleteOutcome.Failed -> viewModel.showMessage(retry.message)
                     else -> Unit
@@ -152,6 +154,24 @@ private fun OndaApp(viewModel: OndaViewModel) {
         if (uri != null) viewModel.addSafFolder(uri)
     }
 
+    val cloudCopyFolderLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocumentTree(),
+    ) { uri ->
+        if (uri != null) viewModel.copyLibraryToCloudFolder(uri)
+    }
+
+    val exportBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.CreateDocument("application/json"),
+    ) { uri ->
+        if (uri != null) viewModel.exportBackup(uri)
+    }
+
+    val importBackupLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri != null) viewModel.importBackup(uri)
+    }
+
     val filePickerLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument(),
     ) { uri ->
@@ -172,6 +192,7 @@ private fun OndaApp(viewModel: OndaViewModel) {
         val perms = buildList {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
                 add(Manifest.permission.READ_MEDIA_AUDIO)
+                add(Manifest.permission.READ_MEDIA_VIDEO)
                 add(Manifest.permission.POST_NOTIFICATIONS)
             } else {
                 add(Manifest.permission.READ_EXTERNAL_STORAGE)
@@ -194,7 +215,10 @@ private fun OndaApp(viewModel: OndaViewModel) {
         }
     }
 
-    OndaTheme(themeMode = state.themeMode) {
+    OndaTheme(
+        themeMode = state.themeMode,
+        language = state.language,
+    ) {
         Box(modifier = Modifier.fillMaxSize()) {
             Scaffold(
                 containerColor = MaterialTheme.colorScheme.surface,
@@ -276,7 +300,7 @@ private fun OndaApp(viewModel: OndaViewModel) {
                                 onCreatePlaylistClick = { showCreatePlaylist = true },
                                 onRequestPermission = requestAudioPermissions,
                                 onAddFolderClick = { folderPickerLauncher.launch(null) },
-                                onPickFilesClick = { filePickerLauncher.launch(arrayOf("audio/*")) },
+                                onPickFilesClick = { filePickerLauncher.launch(arrayOf("audio/*", "video/mp4")) },
                                 onLoadDemoClick = viewModel::loadDemoTracks,
                             )
                             OndaTab.SEARCH -> SearchScreen(
@@ -290,15 +314,28 @@ private fun OndaApp(viewModel: OndaViewModel) {
                             )
                             OndaTab.EQUALIZER -> EqualizerScreen(
                                 eqState = state.eqState,
-                                themeMode = state.themeMode,
-                                customFolderCount = state.customFolderCount,
                                 onToggleEnabled = viewModel::setEqEnabled,
                                 onSelectPreset = viewModel::applyEqPreset,
                                 onBandLevelChange = viewModel::setEqBand,
                                 onBassBoostChange = viewModel::setBassBoost,
                                 onVirtualizerChange = viewModel::setVirtualizer,
+                            )
+                            OndaTab.SETTINGS -> SettingsScreen(
+                                state = state,
+                                onLanguageSelect = viewModel::setLanguage,
                                 onThemeModeSelect = viewModel::setThemeMode,
+                                onExportBackupClick = {
+                                    val stamp = SimpleDateFormat("yyyyMMdd", Locale.US).format(Date())
+                                    exportBackupLauncher.launch("onda_backup_$stamp.json")
+                                },
+                                onImportBackupClick = {
+                                    importBackupLauncher.launch(arrayOf("application/json", "*/*"))
+                                },
+                                onCopyLibraryToCloudClick = {
+                                    cloudCopyFolderLauncher.launch(null)
+                                },
                                 onAddFolderClick = { folderPickerLauncher.launch(null) },
+                                onPickMediaClick = { filePickerLauncher.launch(arrayOf("audio/*", "video/mp4")) },
                                 onRescanClick = viewModel::rescanLibrary,
                             )
                         }
@@ -306,7 +343,7 @@ private fun OndaApp(viewModel: OndaViewModel) {
                 }
             }
 
-            // Full Now Playing Overlay with mechanical 200ms slide
+            // Full Now Playing / MP4 Video Overlay
             AnimatedVisibility(
                 visible = state.showNowPlaying && state.currentTrack != null,
                 enter = slideInVertically(animationSpec = tween(180)) { it },
@@ -315,6 +352,7 @@ private fun OndaApp(viewModel: OndaViewModel) {
                 NowPlayingScreen(
                     state = state,
                     progressFlow = viewModel.playbackProgress,
+                    player = viewModel.activePlayer,
                     initialTab = state.nowPlayingInitialTab,
                     loadArt = viewModel::loadAlbumArt,
                     getCachedArt = viewModel::getCachedArt,
@@ -332,6 +370,7 @@ private fun OndaApp(viewModel: OndaViewModel) {
                         pendingLrcTrackId = t.id
                         lrcPickerLauncher.launch(arrayOf("*/*"))
                     },
+                    onShareToCloud = viewModel::shareTrackToCloud,
                     onShowSpecs = { specsDialogTrack = it },
                     onPlayQueueIndex = viewModel::playQueueIndex,
                     onRemoveFromQueue = viewModel::removeFromQueue,
@@ -355,6 +394,7 @@ private fun OndaApp(viewModel: OndaViewModel) {
                         pendingLrcTrackId = track.id
                         lrcPickerLauncher.launch(arrayOf("*/*"))
                     },
+                    onShareToCloud = { viewModel.shareTrackToCloud(track) },
                     onShowDetails = { specsDialogTrack = track },
                     onRemoveFromPlaylist = currentPlaylistId?.let { plId ->
                         { viewModel.removeTrackFromPlaylist(plId, track.id) }

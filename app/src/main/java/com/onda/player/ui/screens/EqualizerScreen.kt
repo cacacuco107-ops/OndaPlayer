@@ -1,22 +1,19 @@
 package com.onda.player.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
@@ -29,32 +26,34 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.unit.dp
+import com.onda.player.data.EqBandUi
 import com.onda.player.data.EqPreset
 import com.onda.player.data.EqState
 import com.onda.player.ui.components.OndaFilterChip
 import com.onda.player.ui.theme.LocalOndaColors
+import com.onda.player.ui.theme.LocalOndaStrings
 import com.onda.player.ui.theme.OndaMonoMedium
 import com.onda.player.ui.theme.OndaMonoSmall
 import com.onda.player.ui.theme.OndaSpacing
-import com.onda.player.ui.theme.ThemeMode
 
 @Composable
 fun EqualizerScreen(
     eqState: EqState,
-    themeMode: ThemeMode,
-    customFolderCount: Int,
     onToggleEnabled: (Boolean) -> Unit,
     onSelectPreset: (EqPreset) -> Unit,
     onBandLevelChange: (Int, Int) -> Unit,
     onBassBoostChange: (Int) -> Unit,
     onVirtualizerChange: (Int) -> Unit,
-    onThemeModeSelect: (ThemeMode) -> Unit,
-    onAddFolderClick: () -> Unit,
-    onRescanClick: () -> Unit,
 ) {
     val cs = MaterialTheme.colorScheme
     val onda = LocalOndaColors.current
+    val str = LocalOndaStrings.current
 
     LazyColumn(
         modifier = Modifier
@@ -64,7 +63,7 @@ fun EqualizerScreen(
             start = OndaSpacing.PageMargin,
             end = OndaSpacing.PageMargin,
             top = OndaSpacing.Lg,
-            bottom = 24.dp,
+            bottom = 28.dp,
         ),
         verticalArrangement = Arrangement.spacedBy(OndaSpacing.Section),
     ) {
@@ -77,15 +76,15 @@ fun EqualizerScreen(
             ) {
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(
-                        text = "Ecualizador",
+                        text = str.eqTitle,
                         style = MaterialTheme.typography.displaySmall,
                         color = cs.onSurface,
                     )
                     Text(
                         text = if (eqState.hardwareAttached) {
-                            "Motor AudioFX activo · ${eqState.bands.size} bandas"
+                            str.eqActive(eqState.bands.size)
                         } else {
-                            "Se activará al reproducir una pista"
+                            str.eqIdle
                         },
                         style = OndaMonoSmall,
                         color = if (eqState.enabled && eqState.hardwareAttached) onda.hifiAccent else cs.onSurfaceVariant,
@@ -117,10 +116,49 @@ fun EqualizerScreen(
             }
         }
 
+        // Live Studio EQ Response Curve Graph
+        item {
+            Surface(
+                shape = RoundedCornerShape(6.dp),
+                color = onda.cardSurface,
+                border = BorderStroke(1.dp, onda.border),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(
+                    modifier = Modifier.padding(OndaSpacing.Lg),
+                    verticalArrangement = Arrangement.spacedBy(OndaSpacing.Sm),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(str.eqResponseCurve, style = MaterialTheme.typography.titleSmall, color = cs.onSurface)
+                        Text(eqState.preset.label, style = OndaMonoSmall, color = onda.hifiAccent)
+                    }
+                    EqCurveCanvas(
+                        bands = eqState.bands,
+                        enabled = eqState.enabled,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(104.dp),
+                    )
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        eqState.bands.forEach { b ->
+                            Text(b.freqLabel, style = OndaMonoSmall, color = cs.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+        }
+
         // Frequency Bands Panel
         item {
             Surface(
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(6.dp),
                 color = onda.cardSurface,
                 border = BorderStroke(1.dp, onda.border),
                 modifier = Modifier.fillMaxWidth(),
@@ -129,22 +167,11 @@ fun EqualizerScreen(
                     modifier = Modifier.padding(OndaSpacing.Lg),
                     verticalArrangement = Arrangement.spacedBy(OndaSpacing.Md),
                 ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        Text(
-                            text = "Bandas de frecuencia",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = cs.onSurface,
-                        )
-                        Text(
-                            text = eqState.preset.label,
-                            style = OndaMonoSmall,
-                            color = onda.hifiAccent,
-                        )
-                    }
+                    Text(
+                        text = str.eqBands,
+                        style = MaterialTheme.typography.titleMedium,
+                        color = cs.onSurface,
+                    )
 
                     eqState.bands.forEach { band ->
                         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
@@ -185,7 +212,7 @@ fun EqualizerScreen(
                         border = BorderStroke(1.dp, onda.border),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text("Dejar en plano (0.0 dB)", style = MaterialTheme.typography.labelSmall, color = cs.onSurface)
+                        Text(str.eqResetFlat, style = MaterialTheme.typography.labelSmall, color = cs.onSurface)
                     }
                 }
             }
@@ -194,7 +221,7 @@ fun EqualizerScreen(
         // Spatial & Bass Controls
         item {
             Surface(
-                shape = RoundedCornerShape(4.dp),
+                shape = RoundedCornerShape(6.dp),
                 color = onda.cardSurface,
                 border = BorderStroke(1.dp, onda.border),
                 modifier = Modifier.fillMaxWidth(),
@@ -204,7 +231,7 @@ fun EqualizerScreen(
                     verticalArrangement = Arrangement.spacedBy(OndaSpacing.Md),
                 ) {
                     Text(
-                        text = "Refuerzo acústico",
+                        text = str.eqAcousticBoost,
                         style = MaterialTheme.typography.titleMedium,
                         color = cs.onSurface,
                     )
@@ -213,7 +240,7 @@ fun EqualizerScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("Refuerzo de graves (Bass Boost)", style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
+                            Text(str.eqBassBoost, style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
                             Text("${eqState.bassBoostStrength}%", style = OndaMonoMedium, color = onda.hifiAccent)
                         }
                         Slider(
@@ -236,7 +263,7 @@ fun EqualizerScreen(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.SpaceBetween,
                         ) {
-                            Text("Amplitud estéreo (Virtualizador)", style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
+                            Text(str.eqVirtualizer, style = MaterialTheme.typography.bodyMedium, color = cs.onSurface)
                             Text("${eqState.virtualizerStrength}%", style = OndaMonoMedium, color = cs.primary)
                         }
                         Slider(
@@ -254,79 +281,80 @@ fun EqualizerScreen(
                 }
             }
         }
+    }
+}
 
-        // Theme & Local Storage Settings
-        item {
-            Surface(
-                shape = RoundedCornerShape(4.dp),
-                color = onda.cardSurface,
-                border = BorderStroke(1.dp, onda.border),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(
-                    modifier = Modifier.padding(OndaSpacing.Lg),
-                    verticalArrangement = Arrangement.spacedBy(OndaSpacing.Md),
-                ) {
-                    Text(
-                        text = "Apariencia y biblioteca",
-                        style = MaterialTheme.typography.titleMedium,
-                        color = cs.onSurface,
-                    )
+@Composable
+private fun EqCurveCanvas(
+    bands: List<EqBandUi>,
+    enabled: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val cs = MaterialTheme.colorScheme
+    val onda = LocalOndaColors.current
+    val gridColor = onda.border.copy(alpha = 0.5f)
+    val lineColor = if (enabled) cs.primary else cs.onSurfaceVariant.copy(alpha = 0.45f)
+    val dotAccent = if (enabled) onda.hifiAccent else cs.onSurfaceVariant.copy(alpha = 0.5f)
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(OndaSpacing.Sm),
-                    ) {
-                        ThemeMode.entries.forEach { mode ->
-                            OndaFilterChip(
-                                label = mode.label,
-                                selected = themeMode == mode,
-                                onClick = { onThemeModeSelect(mode) },
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
+    Canvas(modifier = modifier) {
+        val w = size.width
+        val h = size.height
+        val midY = h / 2f
+        val padY = 12.dp.toPx()
+        val usableHalf = midY - padY
 
-                    HorizontalDivider(thickness = 1.dp, color = onda.border)
+        // Horizontal studio reference lines (+dB, 0dB, -dB)
+        drawLine(gridColor, Offset(0f, padY), Offset(w, padY), 1.dp.toPx())
+        drawLine(gridColor, Offset(0f, midY), Offset(w, midY), 1.2.dp.toPx())
+        drawLine(gridColor, Offset(0f, h - padY), Offset(w, h - padY), 1.dp.toPx())
 
-                    Text(
-                        text = "100% local · Sin cuentas · Sin permisos de internet",
-                        style = OndaMonoSmall,
-                        color = cs.onSurfaceVariant,
-                    )
-                    Text(
-                        text = if (customFolderCount == 0) {
-                            "Escaneando almacenamiento multimedia estándar."
-                        } else {
-                            "$customFolderCount carpeta(s) personalizada(s) vinculada(s)."
-                        },
-                        style = MaterialTheme.typography.bodySmall,
-                        color = cs.onSurfaceVariant,
-                    )
+        if (bands.isEmpty()) return@Canvas
 
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(OndaSpacing.Sm),
-                    ) {
-                        OutlinedButton(
-                            onClick = onAddFolderClick,
-                            shape = RoundedCornerShape(4.dp),
-                            border = BorderStroke(1.dp, onda.border),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Agregar carpeta", style = MaterialTheme.typography.labelSmall, color = cs.onSurface)
-                        }
-                        OutlinedButton(
-                            onClick = onRescanClick,
-                            shape = RoundedCornerShape(4.dp),
-                            border = BorderStroke(1.dp, onda.border),
-                            modifier = Modifier.weight(1f),
-                        ) {
-                            Text("Reescanear", style = MaterialTheme.typography.labelSmall, color = cs.primary)
-                        }
-                    }
-                }
+        val pts = bands.mapIndexed { idx, band ->
+            val x = if (bands.size == 1) w / 2f else (idx.toFloat() / (bands.size - 1)) * w
+            val range = (band.maxMb - band.minMb).coerceAtLeast(1).toFloat()
+            val normalized = ((band.levelMb - band.minMb) / range).coerceIn(0f, 1f)
+            val y = if (enabled) {
+                (midY + usableHalf) - normalized * (usableHalf * 2f)
+            } else {
+                midY
             }
+            Offset(x, y)
+        }
+
+        val curvePath = Path().apply {
+            moveTo(pts.first().x, pts.first().y)
+            for (i in 0 until pts.lastIndex) {
+                val p0 = pts[i]
+                val p1 = pts[i + 1]
+                val cx = (p0.x + p1.x) / 2f
+                cubicTo(cx, p0.y, cx, p1.y, p1.x, p1.y)
+            }
+        }
+
+        val fillPath = Path().apply {
+            addPath(curvePath)
+            lineTo(w, midY)
+            lineTo(0f, midY)
+            close()
+        }
+
+        drawPath(
+            path = fillPath,
+            brush = Brush.verticalGradient(
+                colors = listOf(lineColor.copy(alpha = 0.24f), lineColor.copy(alpha = 0.02f)),
+            ),
+        )
+        drawPath(
+            path = curvePath,
+            color = lineColor,
+            style = Stroke(width = 2.5.dp.toPx(), cap = StrokeCap.Round),
+        )
+
+        pts.forEachIndexed { idx, p ->
+            val color = if (bands[idx].levelMb > 0 && enabled) dotAccent else lineColor
+            drawCircle(color = onda.cardSurface, radius = 6.dp.toPx(), center = p)
+            drawCircle(color = color, radius = 4.dp.toPx(), center = p)
         }
     }
 }

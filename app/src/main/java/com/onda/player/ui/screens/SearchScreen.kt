@@ -49,15 +49,17 @@ import com.onda.player.ui.OndaUiState
 import com.onda.player.ui.components.OndaFilterChip
 import com.onda.player.ui.components.OndaTrackRow
 import com.onda.player.ui.theme.LocalOndaColors
+import com.onda.player.ui.theme.LocalOndaStrings
 import com.onda.player.ui.theme.OndaMonoSmall
 import com.onda.player.ui.theme.OndaSpacing
 
-private enum class SearchFilter(val label: String) {
-    ALL("Todo"),
-    HIRES("24-bit Hi-Res"),
-    FLAC("Solo FLAC"),
-    LYRICS("Con letra (.lrc)"),
-    FAVORITES("Favoritas"),
+private enum class SearchFilter {
+    ALL,
+    VIDEOS,
+    HIRES,
+    FLAC,
+    LYRICS,
+    FAVORITES,
 }
 
 @Composable
@@ -72,6 +74,7 @@ fun SearchScreen(
 ) {
     val cs = MaterialTheme.colorScheme
     val onda = LocalOndaColors.current
+    val str = LocalOndaStrings.current
     var activeFilter by remember { mutableStateOf(SearchFilter.ALL) }
 
     val matchingTracks = remember(state.tracks, state.searchQuery, activeFilter, state.favorites) {
@@ -79,6 +82,7 @@ fun SearchScreen(
         state.tracks.filter { t ->
             val passFilter = when (activeFilter) {
                 SearchFilter.ALL -> true
+                SearchFilter.VIDEOS -> t.isVideo
                 SearchFilter.HIRES -> t.isHiRes
                 SearchFilter.FLAC -> t.isLossless
                 SearchFilter.LYRICS -> t.hasLyrics
@@ -111,12 +115,12 @@ fun SearchScreen(
         item {
             Column(verticalArrangement = Arrangement.spacedBy(OndaSpacing.Xs)) {
                 Text(
-                    text = "Buscador y géneros",
+                    text = str.searchTitle,
                     style = MaterialTheme.typography.displaySmall,
                     color = cs.onSurface,
                 )
                 Text(
-                    text = "Encuentra pistas por título, formato sin pérdida, categoría o letra sincronizada.",
+                    text = str.searchSubtitle,
                     style = MaterialTheme.typography.bodyMedium,
                     color = cs.onSurfaceVariant,
                 )
@@ -157,7 +161,7 @@ fun SearchScreen(
                             decorationBox = { inner ->
                                 if (state.searchQuery.isEmpty()) {
                                     Text(
-                                        text = "Buscar pistas, álbumes, FLAC o carpetas...",
+                                        text = str.searchPlaceholder,
                                         style = MaterialTheme.typography.bodyMedium,
                                         color = cs.onSurfaceVariant,
                                     )
@@ -172,7 +176,7 @@ fun SearchScreen(
                             ) {
                                 Icon(
                                     imageVector = Icons.Outlined.Close,
-                                    contentDescription = "Limpiar búsqueda",
+                                    contentDescription = null,
                                     tint = cs.onSurfaceVariant,
                                     modifier = Modifier.size(18.dp),
                                 )
@@ -183,9 +187,17 @@ fun SearchScreen(
 
                 LazyRow(horizontalArrangement = Arrangement.spacedBy(OndaSpacing.Sm)) {
                     SearchFilter.entries.forEach { filter ->
+                        val label = when (filter) {
+                            SearchFilter.ALL -> str.filterAll
+                            SearchFilter.VIDEOS -> str.filterVideoChip
+                            SearchFilter.HIRES -> str.filterHiRes
+                            SearchFilter.FLAC -> str.filterFlac
+                            SearchFilter.LYRICS -> str.filterLyrics
+                            SearchFilter.FAVORITES -> str.filterFavorites
+                        }
                         item {
                             OndaFilterChip(
-                                label = filter.label,
+                                label = label,
                                 selected = activeFilter == filter,
                                 onClick = { activeFilter = filter },
                             )

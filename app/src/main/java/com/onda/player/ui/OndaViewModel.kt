@@ -42,6 +42,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import com.onda.player.data.CloudBackupManager
+import com.onda.player.ui.theme.AppLanguage
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
@@ -49,7 +51,8 @@ import kotlinx.coroutines.launch
 enum class OndaTab(val label: String) {
     LIBRARY("Biblioteca"),
     SEARCH("Buscar"),
-    EQUALIZER("Ecualizador"),
+    EQUALIZER("EQ"),
+    SETTINGS("Ajustes"),
 }
 
 data class PlaybackProgress(
@@ -61,6 +64,7 @@ data class LibrarySnapshot(
     val totalSizeBytes: Long = 0L,
     val losslessCount: Int = 0,
     val lyricsCount: Int = 0,
+    val videoCount: Int = 0,
     val albums: List<AlbumGroup> = emptyList(),
     val folders: List<FolderGroup> = emptyList(),
     val genres: List<GenreGroup> = emptyList(),
@@ -70,10 +74,14 @@ data class LibrarySnapshot(
 
 data class OndaUiState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val language: AppLanguage = AppLanguage.ES,
     val selectedTab: OndaTab = OndaTab.LIBRARY,
     val detailDestination: DetailDestination? = null,
     val hasStoragePermission: Boolean = false,
     val isScanning: Boolean = false,
+    val isBackingUp: Boolean = false,
+    val backupProgressText: String? = null,
+    val lastBackupMs: Long = 0L,
     val tracks: List<Track> = emptyList(),
     val playlists: List<Playlist> = emptyList(),
     val favorites: Set<String> = emptySet(),
@@ -85,7 +93,7 @@ data class OndaUiState(
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val currentLyrics: List<LyricLine> = emptyList(),
     val showNowPlaying: Boolean = false,
-    val nowPlayingInitialTab: Int = 0, // 0=Player, 1=Lyrics, 2=Queue
+    val nowPlayingInitialTab: Int = 0, // 0=Player/Video, 1=Lyrics, 2=Queue
     val searchQuery: String = "",
     val eqState: EqState = EqState(),
     val statusMessage: String? = null,
@@ -95,6 +103,7 @@ data class OndaUiState(
     val totalSizeBytes: Long get() = snapshot.totalSizeBytes
     val losslessCount: Int get() = snapshot.losslessCount
     val lyricsCount: Int get() = snapshot.lyricsCount
+    val videoCount: Int get() = snapshot.videoCount
     val albums: List<AlbumGroup> get() = snapshot.albums
     val folders: List<FolderGroup> get() = snapshot.folders
     val genres: List<GenreGroup> get() = snapshot.genres
@@ -106,10 +115,13 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
     private val context = application.applicationContext
     private val prefs = PreferencesStore(context)
     private val repository = MusicRepository(context)
+    private val backupManager = CloudBackupManager(context)
 
     private val _uiState = MutableStateFlow(
         OndaUiState(
             themeMode = prefs.loadThemeMode(),
+            language = prefs.loadLanguage(),
+            lastBackupMs = prefs.loadLastBackupMs(),
             playlists = prefs.loadPlaylists(),
             favorites = prefs.loadFavorites(),
             customFolderCount = prefs.loadCustomFolders().size,
@@ -126,6 +138,8 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
 
     private var controllerFuture: ListenableFuture<MediaController>? = null
     private var mediaController: MediaController? = null
+
+    val activePlayer: Player? get() = mediaController
 
     init {
         EqualizerBridge.initFromPrefs(
@@ -237,7 +251,9 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
             val totalSize = tracks.sumOf { it.sizeBytes }
             val lossless = tracks.count { it.isLossless }
             val lyrics = tracks.count { it.hasLyrics }
+            val videos = tracks.count { it.isVideo }
             val albums = tracks
+                .filterNot { it.isVideo }
                 .groupBy { "${it.album.lowercase()}::${it.artist.lowercase()}" }
                 .map { (key, list) ->
                     AlbumGroup(
@@ -263,12 +279,13 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
                 .groupBy { it.genre }
                 .map { (name, list) -> GenreGroup(name, list) }
                 .sortedByDescending { it.tracks.size }
-            val featured = tracks.filter { it.isLossless }.ifEmpty { tracks.take(18) }
+            val featured = tracks.filter { it.isLossless }.ifEmpty { tracks.filterNot { it.isVideo }.take(18) }
             val moods = repository.buildMoodCategories(tracks, favorites)
             LibrarySnapshot(
                 totalSizeBytes = totalSize,
                 losslessCount = lossless,
                 lyricsCount = lyrics,
+                videoCount = videos,
                 albums = albums,
                 folders = folders,
                 genres = genres,
@@ -375,14 +392,19 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
             val name = uri.lastPathSegment?.substringAfterLast('/') ?: "Archivo de audio"
             val ext = name.substringAfterLast('.', "mp3").uppercase()
             val isLossless = ext in setOf("FLAC", "WAV", "ALAC", "AIFF")
+            val isVideo = ext in setOf("MP4", "M4V") ||
+                (context.contentResolver.getType(uri)?.startsWith("video/") == true)
             val tempTrack = Track(
                 id = "ext_${uri.toString().hashCode()}",
                 uri = uri,
                 title = name.substringBeforeLast('.'),
-                artist = "Archivo externo",
-                album = "Reproducción directa",
-                format = ext,
-                isLossless = isLossless,
+                artist = if (isVideo) "Video MP4" else "Archivo externo",
+                album = if (isVideo) "Videos MP4" else "Reproducción directa",
+                mimeType = context.contentResolver.getType(uri) ?: if (isVideo) "video/mp4" else "audio/*",
+                format = if (isVideo) "MP4" else ext,
+                genre = if (isVideo) "Videos MP4" else "Sin género",
+                isLossless = isLossless && !isVideo,
+                isVideo = isVideo,
             )
             val enriched = repository.enrichTrackSpecs(tempTrack)
             val updated = listOf(enriched) + _uiState.value.tracks.filterNot { t -> t.id == enriched.id }
@@ -823,6 +845,117 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
         }
         setThemeMode(next)
         _uiState.update { it.copy(statusMessage = "Tema: ${next.label}") }
+    }
+
+    fun setLanguage(language: AppLanguage) {
+        prefs.saveLanguage(language)
+        _uiState.update { it.copy(language = language, statusMessage = language.nativeName) }
+    }
+
+    fun exportBackup(destUri: Uri) {
+        if (_uiState.value.isBackingUp) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBackingUp = true, backupProgressText = null) }
+            val s = _uiState.value
+            val ok = backupManager.exportBackupJson(
+                destUri = destUri,
+                themeMode = s.themeMode,
+                language = s.language,
+                favorites = s.favorites,
+                playlists = s.playlists,
+                eqState = s.eqState,
+                linkedLyrics = linkedLyrics,
+                tracks = s.tracks,
+            )
+            val now = System.currentTimeMillis()
+            if (ok) prefs.saveLastBackupMs(now)
+            _uiState.update {
+                it.copy(
+                    isBackingUp = false,
+                    lastBackupMs = if (ok) now else it.lastBackupMs,
+                    statusMessage = if (ok) "Respaldo guardado" else "No se pudo guardar el respaldo",
+                )
+            }
+        }
+    }
+
+    fun importBackup(srcUri: Uri) {
+        if (_uiState.value.isBackingUp) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBackingUp = true) }
+            val payload = backupManager.importBackupJson(srcUri)
+            if (payload == null) {
+                _uiState.update { it.copy(isBackingUp = false, statusMessage = "Archivo de respaldo no válido") }
+                return@launch
+            }
+            prefs.saveThemeMode(payload.themeMode)
+            prefs.saveLanguage(payload.language)
+            prefs.saveFavorites(payload.favorites)
+            prefs.savePlaylists(payload.playlists)
+            linkedLyrics = payload.linkedLyrics.toMutableMap()
+            prefs.saveLinkedLyrics(linkedLyrics)
+            EqualizerBridge.initFromPrefs(
+                enabled = payload.eqEnabled,
+                preset = payload.eqPreset,
+                savedLevelsMb = payload.eqLevelsMb,
+                bassStrength = payload.bassBoost,
+                virtStrength = payload.virtualizer,
+            )
+            persistEq()
+
+            val snap = buildSnapshot(_uiState.value.tracks, payload.favorites)
+            _uiState.update {
+                it.copy(
+                    isBackingUp = false,
+                    themeMode = payload.themeMode,
+                    language = payload.language,
+                    favorites = payload.favorites,
+                    playlists = payload.playlists,
+                    snapshot = snap,
+                    statusMessage = "Respaldo restaurado (${payload.playlists.size} playlists)",
+                )
+            }
+        }
+    }
+
+    fun copyLibraryToCloudFolder(destTreeUri: Uri) {
+        val tracks = _uiState.value.tracks
+        if (tracks.isEmpty()) {
+            showMessage("No hay archivos para respaldar")
+            return
+        }
+        if (_uiState.value.isBackingUp) return
+        viewModelScope.launch {
+            _uiState.update { it.copy(isBackingUp = true, backupProgressText = "0 / ${tracks.size}") }
+            val result = backupManager.copyTracksToFolder(tracks, destTreeUri) { done, total ->
+                _uiState.update { it.copy(backupProgressText = "$done / $total") }
+            }
+            val now = System.currentTimeMillis()
+            if (result.copiedCount > 0 || result.skippedCount > 0) {
+                prefs.saveLastBackupMs(now)
+            }
+            val msg = buildString {
+                append("${result.copiedCount} copiados")
+                if (result.skippedCount > 0) append(" · ${result.skippedCount} ya existían")
+                if (result.failedCount > 0) append(" · ${result.failedCount} error")
+            }
+            _uiState.update {
+                it.copy(
+                    isBackingUp = false,
+                    backupProgressText = null,
+                    lastBackupMs = if (result.copiedCount > 0 || result.skippedCount > 0) now else it.lastBackupMs,
+                    statusMessage = msg,
+                )
+            }
+        }
+    }
+
+    fun shareTrackToCloud(track: Track) {
+        try {
+            CloudBackupManager.shareTrack(context, track)
+        } catch (_: Exception) {
+            showMessage("No se pudo abrir el menú para compartir")
+        }
     }
 
     fun setEqEnabled(enabled: Boolean) {
