@@ -15,7 +15,9 @@ import androidx.documentfile.provider.DocumentFile
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Collections
 import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
 
 class MusicRepository(private val context: Context) {
 
@@ -26,9 +28,13 @@ class MusicRepository(private val context: Context) {
         val channels: Int,
     )
 
-    private val specsCache = mutableMapOf<String, AudioSpecs>()
-    private val artCache = LruCache<String, Bitmap>(48)
-    private val noArtSet = mutableSetOf<String>()
+    private val specsCache = ConcurrentHashMap<String, AudioSpecs>()
+    private val lrcDirCache = HashMap<String, Map<String, Uri>>()
+    private val maxArtCacheKb = 24 * 1024 // 24 MB cap to prevent GC jank
+    private val artCache = object : LruCache<String, Bitmap>(maxArtCacheKb) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+    private val noArtSet: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
 
     private val audioExtensions = setOf("mp3", "flac", "wav", "m4a", "alac", "aac", "ogg", "opus", "wma", "aiff")
 
@@ -36,6 +42,7 @@ class MusicRepository(private val context: Context) {
         customFolderUris: Set<String>,
         linkedLyrics: Map<String, String>,
     ): List<Track> = withContext(Dispatchers.IO) {
+        lrcDirCache.clear()
         val byKey = LinkedHashMap<String, Track>()
 
         // 1. Scan MediaStore
@@ -351,21 +358,25 @@ class MusicRepository(private val context: Context) {
         }
     }
 
+    fun getCachedArt(track: Track): Bitmap? {
+        val key = if (track.albumId > 0) "alb_${track.albumId}" else track.uri.toString()
+        return artCache.get(key)
+    }
+
     suspend fun loadAlbumArt(track: Track): Bitmap? = withContext(Dispatchers.IO) {
         val key = if (track.albumId > 0) "alb_${track.albumId}" else track.uri.toString()
         artCache.get(key)?.let { return@withContext it }
         if (noArtSet.contains(key)) return@withContext null
 
         var bmp: Bitmap? = null
+        val targetSizePx = 512
         if (track.albumId > 0) {
             try {
                 val artUri = ContentUris.withAppendedId(
                     Uri.parse("content://media/external/audio/albumart"),
                     track.albumId,
                 )
-                context.contentResolver.openInputStream(artUri)?.use { stream ->
-                    bmp = BitmapFactory.decodeStream(stream)
-                }
+                bmp = decodeSampledFromUri(artUri, targetSizePx)
             } catch (_: Exception) {}
         }
 
@@ -375,8 +386,7 @@ class MusicRepository(private val context: Context) {
                 mmr.setDataSource(context, track.uri)
                 val bytes = mmr.embeddedPicture
                 if (bytes != null) {
-                    val opts = BitmapFactory.Options().apply { inSampleSize = 1 }
-                    bmp = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+                    bmp = decodeSampledFromBytes(bytes, targetSizePx)
                 }
             } catch (_: Exception) {
             } finally {
@@ -392,12 +402,57 @@ class MusicRepository(private val context: Context) {
         bmp
     }
 
+    private fun decodeSampledFromUri(uri: Uri, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        } ?: return null
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        return context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, opts)
+        }
+    }
+
+    private fun decodeSampledFromBytes(bytes: ByteArray, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = calculateInSampleSize(bounds.outWidth, bounds.outHeight, maxDim)
+            inPreferredConfig = Bitmap.Config.RGB_565
+        }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    private fun calculateInSampleSize(width: Int, height: Int, maxDim: Int): Int {
+        var inSampleSize = 1
+        while ((width / inSampleSize) > maxDim || (height / inSampleSize) > maxDim) {
+            inSampleSize *= 2
+        }
+        return inSampleSize
+    }
+
     private fun findSidecarLrc(audioPath: String): Uri? {
         if (audioPath.isBlank()) return null
         return try {
             val audioFile = File(audioPath)
-            val lrcFile = File(audioFile.parentFile, "${audioFile.nameWithoutExtension}.lrc")
-            if (lrcFile.exists() && lrcFile.canRead()) Uri.fromFile(lrcFile) else null
+            val parent = audioFile.parentFile ?: return null
+            val dirKey = parent.absolutePath
+            val map = lrcDirCache.getOrPut(dirKey) {
+                val found = mutableMapOf<String, Uri>()
+                parent.listFiles()?.forEach { f ->
+                    val name = f.name
+                    if (f.isFile && name.endsWith(".lrc", ignoreCase = true) && f.canRead()) {
+                        found[name.substringBeforeLast('.').lowercase(Locale.ROOT)] = Uri.fromFile(f)
+                    }
+                }
+                found
+            }
+            map[audioFile.nameWithoutExtension.lowercase(Locale.ROOT)]
         } catch (_: Exception) {
             null
         }

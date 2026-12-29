@@ -87,6 +87,7 @@ private enum class SongSort(val label: String) {
 fun LibraryScreen(
     state: OndaUiState,
     loadArt: suspend (Track) -> Bitmap?,
+    getCachedArt: ((Track) -> Bitmap?)? = null,
     onPlayTracks: (List<Track>, Int, Boolean) -> Unit,
     onOpenDetail: (DetailDestination) -> Unit,
     onTrackOptions: (Track) -> Unit,
@@ -372,6 +373,7 @@ fun LibraryScreen(
                                             AlbumCard(
                                                 album = album,
                                                 loadArt = loadArt,
+                                                getCachedArt = getCachedArt,
                                                 onClick = {
                                                     onOpenDetail(
                                                         DetailDestination(
@@ -550,6 +552,7 @@ fun LibraryScreen(
 private fun AlbumCard(
     album: AlbumGroup,
     loadArt: suspend (Track) -> Bitmap?,
+    getCachedArt: ((Track) -> Bitmap?)? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
@@ -569,6 +572,7 @@ private fun AlbumCard(
             OndaArtwork(
                 track = album.representativeTrack,
                 loadArt = loadArt,
+                getCachedArt = getCachedArt,
                 cornerRadius = 4.dp,
                 modifier = Modifier
                     .fillMaxWidth()

@@ -63,6 +63,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
@@ -87,6 +88,8 @@ import com.onda.player.data.Track
 import com.onda.player.data.formatDuration
 import com.onda.player.data.formatSize
 import com.onda.player.ui.OndaTab
+import com.onda.player.ui.PlaybackProgress
+import kotlinx.coroutines.flow.StateFlow
 import com.onda.player.ui.theme.LocalOndaColors
 import com.onda.player.ui.theme.OndaMonoMedium
 import com.onda.player.ui.theme.OndaMonoSmall
@@ -264,17 +267,36 @@ fun OndaFilterChip(
     }
 }
 
+private val OndaArtworkPalette = listOf(
+    Color(0xFF0037B0),
+    Color(0xFF1D4ED8),
+    Color(0xFF19325C),
+    Color(0xFF904D00),
+    Color(0xFF2D3133),
+    Color(0xFF3E4C6D),
+)
+private val OndaArtworkHeights = floatArrayOf(0.28f, 0.52f, 0.72f, 0.44f, 0.24f)
+private val OndaArtworkLosslessAccent = Color(0xFFFE932C)
+private val OndaArtworkDefaultAccent = Color(0xFFCAD3FF)
+private val OndaArtworkBarColor = Color.White.copy(alpha = 0.85f)
+
 @Composable
 fun OndaArtwork(
     track: Track?,
     loadArt: suspend (Track) -> Bitmap?,
     modifier: Modifier = Modifier,
     cornerRadius: Dp = 4.dp,
+    getCachedArt: ((Track) -> Bitmap?)? = null,
 ) {
     val cs = MaterialTheme.colorScheme
     val onda = LocalOndaColors.current
-    val bitmap by produceState<Bitmap?>(initialValue = null, key1 = track?.id, key2 = track?.albumId) {
-        value = if (track != null) loadArt(track) else null
+    val initialBmp = remember(track?.id, track?.albumId) {
+        if (track != null && getCachedArt != null) getCachedArt(track) else null
+    }
+    val bitmap by produceState<Bitmap?>(initialValue = initialBmp, key1 = track?.id, key2 = track?.albumId) {
+        if (value == null && track != null) {
+            value = loadArt(track)
+        }
     }
 
     Box(
@@ -292,18 +314,10 @@ fun OndaArtwork(
                 modifier = Modifier.fillMaxSize(),
             )
         } else {
-            // Minimal Studio Cobalt geometric placeholder artwork
-            val seed = abs((track?.album ?: "Onda").hashCode())
-            val palette = listOf(
-                Color(0xFF0037B0),
-                Color(0xFF1D4ED8),
-                Color(0xFF19325C),
-                Color(0xFF904D00),
-                Color(0xFF2D3133),
-                Color(0xFF3E4C6D),
-            )
-            val bg = palette[seed % palette.size]
-            val accent = if (track?.isLossless == true) Color(0xFFFE932C) else Color(0xFFCAD3FF)
+            // Minimal Studio Cobalt geometric placeholder artwork (zero allocations during draw)
+            val seed = remember(track?.album) { abs((track?.album ?: "Onda").hashCode()) }
+            val bg = OndaArtworkPalette[seed % OndaArtworkPalette.size]
+            val accent = if (track?.isLossless == true) OndaArtworkLosslessAccent else OndaArtworkDefaultAccent
             Canvas(modifier = Modifier.fillMaxSize()) {
                 drawRect(color = bg)
                 val barCount = 5
@@ -311,12 +325,11 @@ fun OndaArtwork(
                 val gap = size.width * 0.05f
                 val totalW = barCount * barW + (barCount - 1) * gap
                 val startX = (size.width - totalW) / 2f
-                val heights = listOf(0.28f, 0.52f, 0.72f, 0.44f, 0.24f)
                 for (i in 0 until barCount) {
-                    val shifted = heights[(i + seed) % heights.size]
+                    val shifted = OndaArtworkHeights[(i + seed) % OndaArtworkHeights.size]
                     val h = size.height * shifted * 0.75f
                     drawRoundRect(
-                        color = if (i == 2) accent else Color.White.copy(alpha = 0.85f),
+                        color = if (i == 2) accent else OndaArtworkBarColor,
                         topLeft = Offset(startX + i * (barW + gap), (size.height - h) / 2f),
                         size = Size(barW, h),
                         cornerRadius = CornerRadius(2f, 2f),
@@ -337,6 +350,10 @@ fun OndaTrackRow(
 ) {
     val cs = MaterialTheme.colorScheme
     val onda = LocalOndaColors.current
+    val subtitle = remember(track.id, track.artist, track.durationMs, track.hasLyrics) {
+        val lyricsSuffix = if (track.hasLyrics) " · Letra (.lrc)" else ""
+        "${track.artist} · ${formatDuration(track.durationMs)}$lyricsSuffix"
+    }
 
     Row(
         modifier = modifier
@@ -356,9 +373,8 @@ fun OndaTrackRow(
                 overflow = TextOverflow.Ellipsis,
             )
             Spacer(modifier = Modifier.height(2.dp))
-            val lyricsSuffix = if (track.hasLyrics) " · Letra (.lrc)" else ""
             Text(
-                text = "${track.artist} · ${formatDuration(track.durationMs)}$lyricsSuffix",
+                text = subtitle,
                 style = MaterialTheme.typography.bodySmall,
                 color = cs.onSurfaceVariant,
                 maxLines = 1,
@@ -393,13 +409,35 @@ fun OndaTrackRow(
 }
 
 @Composable
+private fun MiniProgressBar(progressFlow: StateFlow<PlaybackProgress>) {
+    val cs = MaterialTheme.colorScheme
+    val progress by progressFlow.collectAsState()
+    val fraction = if (progress.durationMs > 0L) {
+        (progress.positionMs.toFloat() / progress.durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    val trackBg = cs.surfaceContainerHigh
+    val fill = cs.primary
+
+    Canvas(
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(2.dp),
+    ) {
+        drawRect(color = trackBg)
+        if (fraction > 0f) {
+            drawRect(color = fill, size = Size(size.width * fraction, size.height))
+        }
+    }
+}
+
+@Composable
 fun OndaBottomDock(
     currentTrack: Track?,
     isPlaying: Boolean,
-    positionMs: Long,
-    durationMs: Long,
+    progressFlow: StateFlow<PlaybackProgress>,
     selectedTab: OndaTab,
     loadArt: suspend (Track) -> Bitmap?,
+    getCachedArt: ((Track) -> Bitmap?)? = null,
     onTabSelected: (OndaTab) -> Unit,
     onMiniPlayerClick: () -> Unit,
     onLyricsClick: () -> Unit,
@@ -407,12 +445,6 @@ fun OndaBottomDock(
 ) {
     val cs = MaterialTheme.colorScheme
     val onda = LocalOndaColors.current
-    val targetProgress = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
-    val progress by animateFloatAsState(
-        targetValue = targetProgress,
-        animationSpec = tween(durationMillis = 150),
-        label = "miniProgress",
-    )
 
     Column(
         modifier = Modifier
@@ -423,20 +455,8 @@ fun OndaBottomDock(
         HorizontalDivider(thickness = 1.dp, color = onda.border)
 
         if (currentTrack != null) {
-            // Thin 2dp progress indicator
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(2.dp)
-                    .background(cs.surfaceContainerHigh),
-            ) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(progress)
-                        .height(2.dp)
-                        .background(cs.primary),
-                )
-            }
+            // Isolated Canvas progress bar — zero layout passes and zero dock recomposition
+            MiniProgressBar(progressFlow = progressFlow)
 
             // Mini-player row matching HTML design
             Row(
@@ -455,6 +475,7 @@ fun OndaBottomDock(
                     OndaArtwork(
                         track = currentTrack,
                         loadArt = loadArt,
+                        getCachedArt = getCachedArt,
                         modifier = Modifier.size(42.dp),
                         cornerRadius = 4.dp,
                     )

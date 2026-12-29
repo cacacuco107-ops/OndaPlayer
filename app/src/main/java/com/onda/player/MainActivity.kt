@@ -220,10 +220,10 @@ private fun OndaApp(viewModel: OndaViewModel) {
                     OndaBottomDock(
                         currentTrack = state.currentTrack,
                         isPlaying = state.isPlaying,
-                        positionMs = state.positionMs,
-                        durationMs = state.durationMs,
+                        progressFlow = viewModel.playbackProgress,
                         selectedTab = state.selectedTab,
                         loadArt = viewModel::loadAlbumArt,
+                        getCachedArt = viewModel::getCachedArt,
                         onTabSelected = viewModel::setSelectedTab,
                         onMiniPlayerClick = { viewModel.openNowPlaying(0) },
                         onLyricsClick = { viewModel.openNowPlaying(1) },
@@ -238,9 +238,7 @@ private fun OndaApp(viewModel: OndaViewModel) {
                 ) {
                     val detail = state.detailDestination
                     if (detail != null) {
-                        val moods = remember(state.tracks, state.favorites) {
-                            viewModel.buildMoodCategories()
-                        }
+                        val moods = state.moodCategories
                         val detailTracks = remember(detail, state.tracks, state.playlists, state.favorites, moods) {
                             when (detail.type) {
                                 DetailType.ALBUM -> state.albums.firstOrNull { it.key == detail.id }?.tracks.orEmpty()
@@ -267,52 +265,42 @@ private fun OndaApp(viewModel: OndaViewModel) {
                             } else null,
                         )
                     } else {
-                        Crossfade(
-                            targetState = state.selectedTab,
-                            animationSpec = tween(durationMillis = 150),
-                            label = "tabFade",
-                        ) { tab ->
-                            when (tab) {
-                                OndaTab.LIBRARY -> LibraryScreen(
-                                    state = state,
-                                    loadArt = viewModel::loadAlbumArt,
-                                    onPlayTracks = viewModel::playTracks,
-                                    onOpenDetail = viewModel::openDetail,
-                                    onTrackOptions = { optionsTrack = it },
-                                    onCreatePlaylistClick = { showCreatePlaylist = true },
-                                    onRequestPermission = requestAudioPermissions,
-                                    onAddFolderClick = { folderPickerLauncher.launch(null) },
-                                    onPickFilesClick = { filePickerLauncher.launch(arrayOf("audio/*")) },
-                                    onLoadDemoClick = viewModel::loadDemoTracks,
-                                )
-                                OndaTab.SEARCH -> {
-                                    val moods = remember(state.tracks, state.favorites) {
-                                        viewModel.buildMoodCategories()
-                                    }
-                                    SearchScreen(
-                                        state = state,
-                                        moodCategories = moods,
-                                        onQueryChange = viewModel::setSearchQuery,
-                                        onPlayTracks = viewModel::playTracks,
-                                        onOpenDetail = viewModel::openDetail,
-                                        onTrackOptions = { optionsTrack = it },
-                                        onAddFolderClick = { folderPickerLauncher.launch(null) },
-                                    )
-                                }
-                                OndaTab.EQUALIZER -> EqualizerScreen(
-                                    eqState = state.eqState,
-                                    themeMode = state.themeMode,
-                                    customFolderCount = state.customFolderCount,
-                                    onToggleEnabled = viewModel::setEqEnabled,
-                                    onSelectPreset = viewModel::applyEqPreset,
-                                    onBandLevelChange = viewModel::setEqBand,
-                                    onBassBoostChange = viewModel::setBassBoost,
-                                    onVirtualizerChange = viewModel::setVirtualizer,
-                                    onThemeModeSelect = viewModel::setThemeMode,
-                                    onAddFolderClick = { folderPickerLauncher.launch(null) },
-                                    onRescanClick = viewModel::rescanLibrary,
-                                )
-                            }
+                        when (state.selectedTab) {
+                            OndaTab.LIBRARY -> LibraryScreen(
+                                state = state,
+                                loadArt = viewModel::loadAlbumArt,
+                                getCachedArt = viewModel::getCachedArt,
+                                onPlayTracks = viewModel::playTracks,
+                                onOpenDetail = viewModel::openDetail,
+                                onTrackOptions = { optionsTrack = it },
+                                onCreatePlaylistClick = { showCreatePlaylist = true },
+                                onRequestPermission = requestAudioPermissions,
+                                onAddFolderClick = { folderPickerLauncher.launch(null) },
+                                onPickFilesClick = { filePickerLauncher.launch(arrayOf("audio/*")) },
+                                onLoadDemoClick = viewModel::loadDemoTracks,
+                            )
+                            OndaTab.SEARCH -> SearchScreen(
+                                state = state,
+                                moodCategories = state.moodCategories,
+                                onQueryChange = viewModel::setSearchQuery,
+                                onPlayTracks = viewModel::playTracks,
+                                onOpenDetail = viewModel::openDetail,
+                                onTrackOptions = { optionsTrack = it },
+                                onAddFolderClick = { folderPickerLauncher.launch(null) },
+                            )
+                            OndaTab.EQUALIZER -> EqualizerScreen(
+                                eqState = state.eqState,
+                                themeMode = state.themeMode,
+                                customFolderCount = state.customFolderCount,
+                                onToggleEnabled = viewModel::setEqEnabled,
+                                onSelectPreset = viewModel::applyEqPreset,
+                                onBandLevelChange = viewModel::setEqBand,
+                                onBassBoostChange = viewModel::setBassBoost,
+                                onVirtualizerChange = viewModel::setVirtualizer,
+                                onThemeModeSelect = viewModel::setThemeMode,
+                                onAddFolderClick = { folderPickerLauncher.launch(null) },
+                                onRescanClick = viewModel::rescanLibrary,
+                            )
                         }
                     }
                 }
@@ -321,13 +309,15 @@ private fun OndaApp(viewModel: OndaViewModel) {
             // Full Now Playing Overlay with mechanical 200ms slide
             AnimatedVisibility(
                 visible = state.showNowPlaying && state.currentTrack != null,
-                enter = slideInVertically(animationSpec = tween(200)) { it },
-                exit = slideOutVertically(animationSpec = tween(150)) { it },
+                enter = slideInVertically(animationSpec = tween(180)) { it },
+                exit = slideOutVertically(animationSpec = tween(140)) { it },
             ) {
                 NowPlayingScreen(
                     state = state,
+                    progressFlow = viewModel.playbackProgress,
                     initialTab = state.nowPlayingInitialTab,
                     loadArt = viewModel::loadAlbumArt,
+                    getCachedArt = viewModel::getCachedArt,
                     onDismiss = viewModel::closeNowPlaying,
                     onPlayPause = viewModel::togglePlayPause,
                     onNext = viewModel::skipNext,

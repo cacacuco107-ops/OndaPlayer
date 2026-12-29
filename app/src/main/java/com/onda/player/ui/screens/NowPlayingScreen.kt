@@ -57,6 +57,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.collectAsState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -68,18 +69,22 @@ import com.onda.player.data.RepeatMode
 import com.onda.player.data.Track
 import com.onda.player.data.formatDuration
 import com.onda.player.ui.OndaUiState
+import com.onda.player.ui.PlaybackProgress
 import com.onda.player.ui.components.OndaArtwork
 import com.onda.player.ui.components.OndaFilterChip
 import com.onda.player.ui.theme.LocalOndaColors
 import com.onda.player.ui.theme.OndaMonoMedium
 import com.onda.player.ui.theme.OndaMonoSmall
 import com.onda.player.ui.theme.OndaSpacing
+import kotlinx.coroutines.flow.StateFlow
 
 @Composable
 fun NowPlayingScreen(
     state: OndaUiState,
+    progressFlow: StateFlow<PlaybackProgress>,
     initialTab: Int,
     loadArt: suspend (Track) -> Bitmap?,
+    getCachedArt: ((Track) -> Bitmap?)? = null,
     onDismiss: () -> Unit,
     onPlayPause: () -> Unit,
     onNext: () -> Unit,
@@ -98,16 +103,19 @@ fun NowPlayingScreen(
     val cs = MaterialTheme.colorScheme
     val onda = LocalOndaColors.current
     val track = state.currentTrack ?: return
+    val progress by progressFlow.collectAsState()
+    val positionMs = progress.positionMs
+    val durationMs = progress.durationMs
     val isFav = track.id in state.favorites
     var activeTab by remember(initialTab) { mutableIntStateOf(initialTab) }
 
     var isSeeking by remember { mutableStateOf(false) }
     var seekFraction by remember { mutableFloatStateOf(0f) }
-    val realFraction = if (state.durationMs > 0L) {
-        (state.positionMs.toFloat() / state.durationMs.toFloat()).coerceIn(0f, 1f)
+    val realFraction = if (durationMs > 0L) {
+        (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
     val sliderFraction = if (isSeeking) seekFraction else realFraction
-    val displayPosMs = if (isSeeking) (seekFraction * state.durationMs).toLong() else state.positionMs
+    val displayPosMs = if (isSeeking) (seekFraction * durationMs).toLong() else positionMs
 
     Column(
         modifier = Modifier
@@ -169,6 +177,7 @@ fun NowPlayingScreen(
                         OndaArtwork(
                             track = track,
                             loadArt = loadArt,
+                            getCachedArt = getCachedArt,
                             cornerRadius = 4.dp,
                             modifier = Modifier
                                 .fillMaxWidth(0.86f)
@@ -232,7 +241,7 @@ fun NowPlayingScreen(
                                     seekFraction = it
                                 },
                                 onValueChangeFinished = {
-                                    val target = (seekFraction * state.durationMs).toLong()
+                                    val target = (seekFraction * durationMs).toLong()
                                     isSeeking = false
                                     onSeek(target)
                                 },
@@ -247,7 +256,7 @@ fun NowPlayingScreen(
                                 horizontalArrangement = Arrangement.SpaceBetween,
                             ) {
                                 Text(formatDuration(displayPosMs), style = OndaMonoMedium, color = cs.onSurfaceVariant)
-                                Text(formatDuration(state.durationMs), style = OndaMonoMedium, color = cs.onSurfaceVariant)
+                                Text(formatDuration(durationMs), style = OndaMonoMedium, color = cs.onSurfaceVariant)
                             }
                         }
 
@@ -349,7 +358,7 @@ fun NowPlayingScreen(
             1 -> {
                 // Synchronized .lrc lyrics tab
                 val lyrics = state.currentLyrics
-                val activeIdx = LrcParser.activeLineIndex(lyrics, state.positionMs)
+                val activeIdx = LrcParser.activeLineIndex(lyrics, positionMs)
                 val listState = rememberLazyListState()
 
                 LaunchedEffect(activeIdx) {
@@ -441,7 +450,7 @@ fun NowPlayingScreen(
                             horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically,
                         ) {
-                            Text(formatDuration(state.positionMs), style = OndaMonoMedium, color = cs.onSurfaceVariant)
+                            Text(formatDuration(positionMs), style = OndaMonoMedium, color = cs.onSurfaceVariant)
                             Row(verticalAlignment = Alignment.CenterVertically) {
                                 IconButton(onClick = onPrevious) { Icon(Icons.Filled.SkipPrevious, "Anterior") }
                                 Surface(onClick = onPlayPause, shape = CircleShape, color = cs.primary, modifier = Modifier.size(44.dp)) {
@@ -455,7 +464,7 @@ fun NowPlayingScreen(
                                 }
                                 IconButton(onClick = onNext) { Icon(Icons.Filled.SkipNext, "Siguiente") }
                             }
-                            Text(formatDuration(state.durationMs), style = OndaMonoMedium, color = cs.onSurfaceVariant)
+                            Text(formatDuration(durationMs), style = OndaMonoMedium, color = cs.onSurfaceVariant)
                         }
                     }
                 }

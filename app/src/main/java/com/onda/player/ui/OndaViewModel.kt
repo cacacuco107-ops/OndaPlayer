@@ -52,6 +52,22 @@ enum class OndaTab(val label: String) {
     EQUALIZER("Ecualizador"),
 }
 
+data class PlaybackProgress(
+    val positionMs: Long = 0L,
+    val durationMs: Long = 0L,
+)
+
+data class LibrarySnapshot(
+    val totalSizeBytes: Long = 0L,
+    val losslessCount: Int = 0,
+    val lyricsCount: Int = 0,
+    val albums: List<AlbumGroup> = emptyList(),
+    val folders: List<FolderGroup> = emptyList(),
+    val genres: List<GenreGroup> = emptyList(),
+    val featuredTracks: List<Track> = emptyList(),
+    val moodCategories: List<MoodCategory> = emptyList(),
+)
+
 data class OndaUiState(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
     val selectedTab: OndaTab = OndaTab.LIBRARY,
@@ -65,8 +81,6 @@ data class OndaUiState(
     val queue: List<Track> = emptyList(),
     val currentIndex: Int = -1,
     val isPlaying: Boolean = false,
-    val positionMs: Long = 0L,
-    val durationMs: Long = 0L,
     val shuffleEnabled: Boolean = false,
     val repeatMode: RepeatMode = RepeatMode.OFF,
     val currentLyrics: List<LyricLine> = emptyList(),
@@ -75,46 +89,17 @@ data class OndaUiState(
     val searchQuery: String = "",
     val eqState: EqState = EqState(),
     val statusMessage: String? = null,
+    val snapshot: LibrarySnapshot = LibrarySnapshot(),
 ) {
     val currentTrack: Track? get() = queue.getOrNull(currentIndex)
-    val totalSizeBytes: Long get() = tracks.sumOf { it.sizeBytes }
-    val losslessCount: Int get() = tracks.count { it.isLossless }
-    val lyricsCount: Int get() = tracks.count { it.hasLyrics }
-
-    val albums: List<AlbumGroup>
-        get() = tracks
-            .groupBy { "${it.album.lowercase()}::${it.artist.lowercase()}" }
-            .map { (key, list) ->
-                AlbumGroup(
-                    key = key,
-                    name = list.first().album,
-                    artist = list.first().artist,
-                    tracks = list,
-                    representativeTrack = list.first(),
-                )
-            }
-            .sortedBy { it.name.lowercase() }
-
-    val folders: List<FolderGroup>
-        get() = tracks
-            .groupBy { it.folderPath }
-            .map { (path, list) ->
-                FolderGroup(
-                    path = path,
-                    displayName = path.substringAfterLast('/').ifBlank { path },
-                    tracks = list,
-                )
-            }
-            .sortedBy { it.path.lowercase() }
-
-    val genres: List<GenreGroup>
-        get() = tracks
-            .groupBy { it.genre }
-            .map { (name, list) -> GenreGroup(name, list) }
-            .sortedByDescending { it.tracks.size }
-
-    val featuredTracks: List<Track>
-        get() = tracks.filter { it.isLossless }.ifEmpty { tracks.take(18) }
+    val totalSizeBytes: Long get() = snapshot.totalSizeBytes
+    val losslessCount: Int get() = snapshot.losslessCount
+    val lyricsCount: Int get() = snapshot.lyricsCount
+    val albums: List<AlbumGroup> get() = snapshot.albums
+    val folders: List<FolderGroup> get() = snapshot.folders
+    val genres: List<GenreGroup> get() = snapshot.genres
+    val featuredTracks: List<Track> get() = snapshot.featuredTracks
+    val moodCategories: List<MoodCategory> get() = snapshot.moodCategories
 }
 
 class OndaViewModel(application: Application) : AndroidViewModel(application) {
@@ -131,6 +116,9 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
         )
     )
     val uiState: StateFlow<OndaUiState> = _uiState.asStateFlow()
+
+    private val _playbackProgress = MutableStateFlow(PlaybackProgress())
+    val playbackProgress: StateFlow<PlaybackProgress> = _playbackProgress.asStateFlow()
 
     private var customFolders: MutableSet<String> = prefs.loadCustomFolders().toMutableSet()
     private var linkedLyrics: MutableMap<String, String> = prefs.loadLinkedLyrics().toMutableMap()
@@ -204,15 +192,15 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
     private fun syncFromPlayer(controller: MediaController) {
         val idx = controller.currentMediaItemIndex
         val prevTrackId = _uiState.value.currentTrack?.id
+        val newPos = controller.currentPosition.coerceAtLeast(0L)
         val newDur = controller.duration.takeIf { it > 0 }
             ?: _uiState.value.queue.getOrNull(idx)?.durationMs ?: 0L
+        _playbackProgress.value = PlaybackProgress(positionMs = newPos, durationMs = newDur)
 
         _uiState.update {
             it.copy(
                 currentIndex = if (idx in it.queue.indices) idx else it.currentIndex,
                 isPlaying = controller.isPlaying,
-                positionMs = controller.currentPosition.coerceAtLeast(0L),
-                durationMs = newDur,
                 shuffleEnabled = controller.shuffleModeEnabled,
                 repeatMode = when (controller.repeatMode) {
                     Player.REPEAT_MODE_ALL -> RepeatMode.ALL
@@ -233,17 +221,66 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             while (true) {
                 val controller = mediaController
+                val showPlayer = _uiState.value.showNowPlaying
                 if (controller != null && controller.isPlaying) {
-                    val dur = controller.duration.takeIf { it > 0 } ?: _uiState.value.durationMs
-                    _uiState.update {
-                        it.copy(
-                            positionMs = controller.currentPosition.coerceAtLeast(0L),
-                            durationMs = dur,
-                        )
-                    }
+                    val dur = controller.duration.takeIf { it > 0 } ?: _playbackProgress.value.durationMs
+                    val pos = controller.currentPosition.coerceAtLeast(0L)
+                    _playbackProgress.value = PlaybackProgress(positionMs = pos, durationMs = dur)
                 }
-                delay(250L)
+                delay(if (showPlayer) 200L else 500L)
             }
+        }
+    }
+
+    private suspend fun buildSnapshot(tracks: List<Track>, favorites: Set<String>): LibrarySnapshot =
+        kotlinx.coroutines.withContext(Dispatchers.Default) {
+            val totalSize = tracks.sumOf { it.sizeBytes }
+            val lossless = tracks.count { it.isLossless }
+            val lyrics = tracks.count { it.hasLyrics }
+            val albums = tracks
+                .groupBy { "${it.album.lowercase()}::${it.artist.lowercase()}" }
+                .map { (key, list) ->
+                    AlbumGroup(
+                        key = key,
+                        name = list.first().album,
+                        artist = list.first().artist,
+                        tracks = list,
+                        representativeTrack = list.first(),
+                    )
+                }
+                .sortedBy { it.name.lowercase() }
+            val folders = tracks
+                .groupBy { it.folderPath }
+                .map { (path, list) ->
+                    FolderGroup(
+                        path = path,
+                        displayName = path.substringAfterLast('/').ifBlank { path },
+                        tracks = list,
+                    )
+                }
+                .sortedBy { it.path.lowercase() }
+            val genres = tracks
+                .groupBy { it.genre }
+                .map { (name, list) -> GenreGroup(name, list) }
+                .sortedByDescending { it.tracks.size }
+            val featured = tracks.filter { it.isLossless }.ifEmpty { tracks.take(18) }
+            val moods = repository.buildMoodCategories(tracks, favorites)
+            LibrarySnapshot(
+                totalSizeBytes = totalSize,
+                losslessCount = lossless,
+                lyricsCount = lyrics,
+                albums = albums,
+                folders = folders,
+                genres = genres,
+                featuredTracks = featured,
+                moodCategories = moods,
+            )
+        }
+
+    private fun refreshSnapshotAsync(tracks: List<Track> = _uiState.value.tracks, favorites: Set<String> = _uiState.value.favorites) {
+        viewModelScope.launch {
+            val snap = buildSnapshot(tracks, favorites)
+            _uiState.update { it.copy(snapshot = snap) }
         }
     }
 
@@ -265,9 +302,11 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
                 if (scanned.isNotEmpty()) demoTracksLoaded = false
                 scanned
             }
+            val snap = buildSnapshot(combined, _uiState.value.favorites)
             _uiState.update {
                 it.copy(
                     tracks = combined,
+                    snapshot = snap,
                     isScanning = false,
                     customFolderCount = customFolders.size,
                     statusMessage = if (scanned.isNotEmpty()) {
@@ -275,18 +314,22 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
                     } else null,
                 )
             }
-            // Progressively enrich audio specs (bit depth / sample rate) for top recent tracks
+            // Batch-enrich top 24 tracks ONCE on IO to avoid 24 full UI recompositions
             launch(Dispatchers.IO) {
-                val toEnrich = combined.take(24)
-                toEnrich.forEach { t ->
+                val patches = mutableMapOf<String, Track>()
+                combined.take(24).forEach { t ->
                     val enriched = repository.enrichTrackSpecs(t)
-                    if (enriched != t) {
-                        _uiState.update { state ->
-                            state.copy(
-                                tracks = state.tracks.map { if (it.id == enriched.id) enriched else it },
-                                queue = state.queue.map { if (it.id == enriched.id) enriched else it },
-                            )
-                        }
+                    if (enriched != t) patches[t.id] = enriched
+                }
+                if (patches.isNotEmpty()) {
+                    val patchedTracks = _uiState.value.tracks.map { patches[it.id] ?: it }
+                    val updatedSnap = buildSnapshot(patchedTracks, _uiState.value.favorites)
+                    _uiState.update { state ->
+                        state.copy(
+                            tracks = patchedTracks,
+                            queue = state.queue.map { patches[it.id] ?: it },
+                            snapshot = updatedSnap,
+                        )
                     }
                 }
             }
@@ -297,9 +340,12 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch(Dispatchers.IO) {
             demoTracksLoaded = true
             val demos = SampleGenerator.generate(context)
+            val merged = demos + _uiState.value.tracks.filterNot { t -> t.isDemo }
+            val snap = buildSnapshot(merged, _uiState.value.favorites)
             _uiState.update {
                 it.copy(
-                    tracks = (demos + it.tracks.filterNot { t -> t.isDemo }),
+                    tracks = merged,
+                    snapshot = snap,
                     statusMessage = "3 pistas de prueba WAV cargadas con letras .lrc",
                 )
             }
@@ -339,9 +385,10 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
                 isLossless = isLossless,
             )
             val enriched = repository.enrichTrackSpecs(tempTrack)
+            val updated = listOf(enriched) + _uiState.value.tracks.filterNot { t -> t.id == enriched.id }
+            val snap = buildSnapshot(updated, _uiState.value.favorites)
             _uiState.update {
-                val updated = listOf(enriched) + it.tracks.filterNot { t -> t.id == enriched.id }
-                it.copy(tracks = updated)
+                it.copy(tracks = updated, snapshot = snap)
             }
             playTracks(listOf(enriched), 0)
         }
@@ -364,6 +411,7 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
                 statusMessage = "Letra .lrc vinculada correctamente",
             )
         }
+        refreshSnapshotAsync()
         val current = _uiState.value.currentTrack
         if (current != null && current.id == trackId) {
             loadLyricsFor(current)
@@ -391,10 +439,11 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun getCachedArt(track: Track): Bitmap? = repository.getCachedArt(track)
+
     suspend fun loadAlbumArt(track: Track): Bitmap? = repository.loadAlbumArt(track)
 
-    fun buildMoodCategories(): List<MoodCategory> =
-        repository.buildMoodCategories(_uiState.value.tracks, _uiState.value.favorites)
+    fun buildMoodCategories(): List<MoodCategory> = _uiState.value.snapshot.moodCategories
 
     fun playTracks(tracks: List<Track>, startIndex: Int = 0, shuffle: Boolean = false) {
         if (tracks.isEmpty()) return
@@ -403,12 +452,11 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
         val safeIdx = if (shuffle) 0 else startIndex.coerceIn(0, ordered.lastIndex)
 
         val mediaItems = ordered.map { it.toMediaItem() }
+        _playbackProgress.value = PlaybackProgress(positionMs = 0L, durationMs = ordered[safeIdx].durationMs)
         _uiState.update {
             it.copy(
                 queue = ordered,
                 currentIndex = safeIdx,
-                durationMs = ordered[safeIdx].durationMs,
-                positionMs = 0L,
                 shuffleEnabled = shuffle,
             )
         }
@@ -425,7 +473,8 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
         if (index !in _uiState.value.queue.indices) return
         controller.seekToDefaultPosition(index)
         controller.play()
-        _uiState.update { it.copy(currentIndex = index, positionMs = 0L) }
+        _playbackProgress.value = PlaybackProgress(positionMs = 0L, durationMs = _uiState.value.queue[index].durationMs)
+        _uiState.update { it.copy(currentIndex = index) }
         loadLyricsFor(_uiState.value.queue[index])
     }
 
@@ -478,7 +527,7 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
         val controller = mediaController ?: return
         val clamped = ms.coerceAtLeast(0L)
         controller.seekTo(clamped)
-        _uiState.update { it.copy(positionMs = clamped) }
+        _playbackProgress.update { it.copy(positionMs = clamped) }
     }
 
     fun skipNext() {
@@ -540,6 +589,7 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
                 statusMessage = if (added) "Guardada en favoritas" else "Quitada de favoritas",
             )
         }
+        refreshSnapshotAsync(favorites = next)
     }
 
     fun createPlaylist(name: String, initialTrackId: String? = null) {
@@ -674,8 +724,8 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
         val newQueue = state.queue.filterNot { it.id == trackId }
         var newCurrentIdx = state.currentIndex
         var newPlaying = state.isPlaying
-        var newPos = state.positionMs
-        var newDur = state.durationMs
+        var newPos = _playbackProgress.value.positionMs
+        var newDur = _playbackProgress.value.durationMs
         var newShowNowPlaying = state.showNowPlaying
         var newLyrics = state.currentLyrics
 
@@ -699,6 +749,7 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
         }
+        _playbackProgress.value = PlaybackProgress(positionMs = newPos, durationMs = newDur)
 
         // Remove from favorites, playlists, linked lyrics
         val nextFavs = state.favorites - trackId
@@ -713,14 +764,13 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
             prefs.saveLinkedLyrics(linkedLyrics)
         }
 
+        val nextTracks = state.tracks.filterNot { t -> t.id == trackId }
         _uiState.update {
             it.copy(
-                tracks = it.tracks.filterNot { t -> t.id == trackId },
+                tracks = nextTracks,
                 queue = newQueue,
                 currentIndex = newCurrentIdx,
                 isPlaying = newPlaying,
-                positionMs = newPos,
-                durationMs = newDur,
                 showNowPlaying = newShowNowPlaying,
                 currentLyrics = newLyrics,
                 favorites = nextFavs,
@@ -728,6 +778,7 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
                 statusMessage = "Canción eliminada",
             )
         }
+        refreshSnapshotAsync(tracks = nextTracks, favorites = nextFavs)
     }
 
     fun showMessage(message: String) {
