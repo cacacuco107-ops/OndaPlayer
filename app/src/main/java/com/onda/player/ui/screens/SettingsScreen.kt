@@ -403,7 +403,7 @@ fun SettingsScreen(
                     HorizontalDivider(modifier = Modifier.padding(vertical = 4.dp), color = onda.border)
                     Text(str.aboutBadge, style = OndaMonoSmall, color = onda.hifiAccent)
                     Text(
-                        text = "${state.tracks.size} · ${state.videoCount} MP4 · ${state.losslessCount} FLAC/WAV · ${state.lyricsCount} LRC",
+                        text = "${state.tracks.size} · ${state.videoCount} VIDEO · ${state.losslessCount} FLAC/WAV · ${state.lyricsCount} LRC",
                         style = OndaMonoSmall,
                         color = cs.onSurfaceVariant,
                     )

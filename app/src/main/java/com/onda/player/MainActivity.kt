@@ -300,7 +300,7 @@ private fun OndaApp(viewModel: OndaViewModel) {
                                 onCreatePlaylistClick = { showCreatePlaylist = true },
                                 onRequestPermission = requestAudioPermissions,
                                 onAddFolderClick = { folderPickerLauncher.launch(null) },
-                                onPickFilesClick = { filePickerLauncher.launch(arrayOf("audio/*", "video/mp4")) },
+                                onPickFilesClick = { filePickerLauncher.launch(arrayOf("audio/*", "video/*")) },
                                 onLoadDemoClick = viewModel::loadDemoTracks,
                             )
                             OndaTab.SEARCH -> SearchScreen(
@@ -335,7 +335,7 @@ private fun OndaApp(viewModel: OndaViewModel) {
                                     cloudCopyFolderLauncher.launch(null)
                                 },
                                 onAddFolderClick = { folderPickerLauncher.launch(null) },
-                                onPickMediaClick = { filePickerLauncher.launch(arrayOf("audio/*", "video/mp4")) },
+                                onPickMediaClick = { filePickerLauncher.launch(arrayOf("audio/*", "video/*")) },
                                 onRescanClick = viewModel::rescanLibrary,
                             )
                         }

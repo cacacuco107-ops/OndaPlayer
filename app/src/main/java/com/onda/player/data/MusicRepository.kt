@@ -36,7 +36,15 @@ class MusicRepository(private val context: Context) {
     }
     private val noArtSet: MutableSet<String> = Collections.synchronizedSet(mutableSetOf())
 
-    private val audioExtensions = setOf("mp3", "flac", "wav", "m4a", "alac", "aac", "ogg", "opus", "wma", "aiff", "mp4", "m4v")
+    private val audioExtensions = setOf("mp3", "flac", "wav", "m4a", "alac", "aac", "ogg", "opus", "wma", "aiff")
+    private val supportedExtensions = audioExtensions + VIDEO_EXTENSIONS
+
+    companion object {
+        val VIDEO_EXTENSIONS = setOf(
+            "mp4", "m4v", "mkv", "webm", "mov", "avi", "3gp", "3gpp",
+            "ts", "mts", "m2ts", "flv", "wmv", "mpg", "mpeg", "ogv", "vob", "asf",
+        )
+    }
 
     suspend fun scanAll(
         customFolderUris: Set<String>,
@@ -56,7 +64,7 @@ class MusicRepository(private val context: Context) {
             // Ignore unexpected MediaStore query failures
         }
 
-        // 2. Scan MediaStore MP4 videos
+        // 2. Scan ALL MediaStore videos (MP4, MKV, WebM, MOV, AVI, 3GP, etc.)
         try {
             scanMediaStoreVideos(linkedLyrics).forEach { track ->
                 val k = track.filePath.ifBlank { track.uri.toString() }
@@ -102,15 +110,14 @@ class MusicRepository(private val context: Context) {
             projection.add(MediaStore.Video.Media.RELATIVE_PATH)
         }
 
-        val selection = "${MediaStore.Video.Media.DURATION} >= 1500 AND (${MediaStore.Video.Media.MIME_TYPE} = ? OR ${MediaStore.Video.Media.DATA} LIKE ?)"
-        val selectionArgs = arrayOf("video/mp4", "%.mp4")
+        val selection = "${MediaStore.Video.Media.DURATION} >= 1500"
         val sortOrder = "${MediaStore.Video.Media.DATE_ADDED} DESC"
 
         context.contentResolver.query(
             MediaStore.Video.Media.EXTERNAL_CONTENT_URI,
             projection.toTypedArray(),
             selection,
-            selectionArgs,
+            null,
             sortOrder,
         )?.use { cursor ->
             val idIdx = cursor.getColumnIndexOrThrow(MediaStore.Video.Media._ID)
@@ -130,17 +137,18 @@ class MusicRepository(private val context: Context) {
                 val id = cursor.getLong(idIdx)
                 val uri = ContentUris.withAppendedId(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, id)
                 val dataPath = cursor.getString(dataIdx) ?: ""
+                val mime = cursor.getString(mimeIdx) ?: "video/*"
+                val fmt = detectFormat(dataPath, mime)
                 val title = cursor.getString(titleIdx)?.takeIf { it.isNotBlank() }
-                    ?: File(dataPath).nameWithoutExtension.ifBlank { "Video MP4" }
+                    ?: File(dataPath).nameWithoutExtension.ifBlank { "Video $fmt" }
                 val artist = if (artistIdx >= 0) {
-                    cursor.getString(artistIdx)?.takeIf { it.isNotBlank() && it != "<unknown>" } ?: "Video MP4"
-                } else "Video MP4"
+                    cursor.getString(artistIdx)?.takeIf { it.isNotBlank() && it != "<unknown>" } ?: "Video $fmt"
+                } else "Video $fmt"
                 val album = if (albumIdx >= 0) {
-                    cursor.getString(albumIdx)?.takeIf { it.isNotBlank() && it != "<unknown>" } ?: "Videos MP4"
-                } else "Videos MP4"
+                    cursor.getString(albumIdx)?.takeIf { it.isNotBlank() && it != "<unknown>" } ?: "Videos"
+                } else "Videos"
                 val duration = cursor.getLong(durIdx)
                 val size = cursor.getLong(sizeIdx)
-                val mime = cursor.getString(mimeIdx) ?: "video/mp4"
                 val added = cursor.getLong(addedIdx)
                 val relPath = if (relPathIdx >= 0) cursor.getString(relPathIdx) else null
                 val folderPath = normalizeFolderPath(relPath, dataPath)
@@ -159,9 +167,9 @@ class MusicRepository(private val context: Context) {
                         durationMs = duration,
                         sizeBytes = size,
                         mimeType = mime,
-                        format = "MP4",
+                        format = fmt,
                         bitrateKbps = bitrate,
-                        genre = "Videos MP4",
+                        genre = "Videos",
                         folderPath = folderPath,
                         filePath = dataPath,
                         dateAddedSec = added,
@@ -325,15 +333,16 @@ class MusicRepository(private val context: Context) {
                 walkSaf(f, "$currentPath/$name", linkedLyrics, out, depth + 1)
             } else if (f.isFile) {
                 val ext = name.substringAfterLast('.', "").lowercase(Locale.ROOT)
-                if (ext !in audioExtensions) return@forEach
+                if (ext !in supportedExtensions) return@forEach
                 val baseName = name.substringBeforeLast('.')
                 val trackId = "saf_${f.uri.toString().hashCode()}"
+                val isVideoFile = ext in VIDEO_EXTENSIONS || (f.type?.startsWith("video/") == true)
                 val format = detectFormat(name, f.type ?: "")
-                val isLossless = format in setOf("FLAC", "WAV", "ALAC", "AIFF")
+                val isLossless = !isVideoFile && format in setOf("FLAC", "WAV", "ALAC", "AIFF")
 
                 var title = baseName
-                var artist = "Artista desconocido"
-                var album = dir.name ?: "Carpeta local"
+                var artist = if (isVideoFile) "Video $format" else "Artista desconocido"
+                var album = dir.name ?: if (isVideoFile) "Videos" else "Carpeta local"
                 var duration = 0L
                 var genre: String? = null
                 val mmr = MediaMetadataRetriever()
@@ -362,13 +371,13 @@ class MusicRepository(private val context: Context) {
                         album = album,
                         durationMs = duration,
                         sizeBytes = f.length(),
-                        mimeType = f.type ?: "audio/*",
+                        mimeType = f.type ?: if (isVideoFile) "video/*" else "audio/*",
                         format = format,
                         sampleRateHz = specs.sampleRateHz,
                         bitDepth = specs.bitDepth,
                         bitrateKbps = specs.bitrateKbps,
                         channels = specs.channels,
-                        genre = genre ?: inferGenreFromPath(currentPath, format),
+                        genre = genre ?: if (isVideoFile) "Videos" else inferGenreFromPath(currentPath, format),
                         folderPath = currentPath,
                         filePath = "$currentPath/$name",
                         dateAddedSec = (f.lastModified() / 1000L).coerceAtLeast(0L),
@@ -376,7 +385,7 @@ class MusicRepository(private val context: Context) {
                         hasLyrics = sidecar != null,
                         isLossless = isLossless,
                         isHiRes = isLossless && (specs.bitDepth >= 24 || specs.sampleRateHz >= 88200),
-                        isVideo = format == "MP4",
+                        isVideo = isVideoFile,
                     )
                 )
             }
@@ -575,7 +584,21 @@ class MusicRepository(private val context: Context) {
         val ext = pathOrName.substringAfterLast('.', "").lowercase(Locale.ROOT)
         val m = mime.lowercase(Locale.ROOT)
         return when {
-            ext == "mp4" || ext == "m4v" || m == "video/mp4" -> "MP4"
+            ext == "mp4" || m == "video/mp4" -> "MP4"
+            ext == "m4v" -> "M4V"
+            ext == "mkv" || m.contains("matroska") -> "MKV"
+            ext == "webm" || m.contains("webm") -> "WEBM"
+            ext == "mov" || m.contains("quicktime") -> "MOV"
+            ext == "avi" || m.contains("x-msvideo") || m.contains("avi") -> "AVI"
+            ext == "3gp" || ext == "3gpp" || m.contains("3gpp") -> "3GP"
+            ext == "ts" || ext == "mts" || m.contains("mp2t") -> "TS"
+            ext == "m2ts" -> "M2TS"
+            ext == "flv" || m.contains("x-flv") -> "FLV"
+            ext == "wmv" || ext == "asf" || m.contains("ms-wmv") -> "WMV"
+            ext == "mpg" || ext == "mpeg" || m.contains("video/mpeg") -> "MPG"
+            ext == "ogv" -> "OGV"
+            ext == "vob" -> "VOB"
+            ext in VIDEO_EXTENSIONS || m.startsWith("video/") -> ext.uppercase(Locale.ROOT).ifBlank { "VIDEO" }
             ext == "flac" || m.contains("flac") -> "FLAC"
             ext == "wav" || m.contains("wav") || m.contains("x-wav") -> "WAV"
             ext == "alac" || m.contains("alac") -> "ALAC"

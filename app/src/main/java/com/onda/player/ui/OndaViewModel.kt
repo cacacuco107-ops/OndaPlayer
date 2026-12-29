@@ -391,18 +391,20 @@ class OndaViewModel(application: Application) : AndroidViewModel(application) {
         viewModelScope.launch {
             val name = uri.lastPathSegment?.substringAfterLast('/') ?: "Archivo de audio"
             val ext = name.substringAfterLast('.', "mp3").uppercase()
+            val extLow = ext.lowercase()
             val isLossless = ext in setOf("FLAC", "WAV", "ALAC", "AIFF")
-            val isVideo = ext in setOf("MP4", "M4V") ||
-                (context.contentResolver.getType(uri)?.startsWith("video/") == true)
+            val mime = context.contentResolver.getType(uri)
+            val isVideo = extLow in MusicRepository.VIDEO_EXTENSIONS ||
+                (mime?.startsWith("video/") == true)
             val tempTrack = Track(
                 id = "ext_${uri.toString().hashCode()}",
                 uri = uri,
                 title = name.substringBeforeLast('.'),
-                artist = if (isVideo) "Video MP4" else "Archivo externo",
-                album = if (isVideo) "Videos MP4" else "Reproducción directa",
-                mimeType = context.contentResolver.getType(uri) ?: if (isVideo) "video/mp4" else "audio/*",
-                format = if (isVideo) "MP4" else ext,
-                genre = if (isVideo) "Videos MP4" else "Sin género",
+                artist = if (isVideo) "Video $ext" else "Archivo externo",
+                album = if (isVideo) "Videos" else "Reproducción directa",
+                mimeType = mime ?: if (isVideo) "video/*" else "audio/*",
+                format = if (isVideo && extLow !in MusicRepository.VIDEO_EXTENSIONS) "VIDEO" else ext,
+                genre = if (isVideo) "Videos" else "Sin género",
                 isLossless = isLossless && !isVideo,
                 isVideo = isVideo,
             )
